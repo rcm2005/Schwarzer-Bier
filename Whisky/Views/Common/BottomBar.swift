@@ -34,22 +34,38 @@ private struct BottomBarViewModifier<BarContent: View>: ViewModifier {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     Divider()
+                        .overlay(SchwarzerTheme.border)
                     barContent
                 }
-                .background(.regularMaterial)
+                .background(SchwarzerTheme.surfaceTranslucent)
                 .buttonStyle(BottomBarButtonStyle())
             }
     }
 }
 
 struct BottomBarButtonStyle: PrimitiveButtonStyle {
+    @State private var isHovered = false
+
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.trigger()
         } label: {
             configuration.label
-                .foregroundStyle(.foreground)
+                .font(.schwarzerMono(12))
+                .foregroundColor(SchwarzerTheme.accent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(isHovered ? SchwarzerTheme.accent.opacity(0.1) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(isHovered ? SchwarzerTheme.accent.opacity(0.3) : SchwarzerTheme.border, lineWidth: 0.5)
+                )
+                .scaleEffect(isHovered ? 1.02 : 1.0)
+                .animation(SchwarzerTheme.hoverAnimation, value: isHovered)
+                .onHover { isHovered = $0 }
         }
+        .buttonStyle(.plain)
     }
 }
 

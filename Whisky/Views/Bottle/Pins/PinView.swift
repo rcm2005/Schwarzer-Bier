@@ -32,37 +32,35 @@ struct PinView: View {
     @State private var opening: Bool = false
 
     var body: some View {
-        VStack {
+        VStack(spacing: 8) {
             Group {
                 if let image {
                     image
                         .resizable()
+                        .aspectRatio(contentMode: .fit)
                 } else {
                     Image(systemName: "app.dashed")
                         .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .foregroundColor(SchwarzerTheme.accent.opacity(0.6))
                 }
             }
-            .frame(width: 45, height: 45)
-            .scaleEffect(opening ? 2 : 1)
+            .frame(width: 36, height: 36)
+            .scaleEffect(opening ? 1.5 : 1)
             .opacity(opening ? 0 : 1)
-            Spacer()
+
+            Spacer(minLength: 0)
+
             Text(name)
+                .font(.schwarzerMono(11))
+                .foregroundColor(SchwarzerTheme.textPrimary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2, reservesSpace: true)
         }
-        .frame(width: 90, height: 90)
+        .frame(width: 105, height: 105)
         .padding(10)
-        .overlay {
-            HStack {
-                Spacer()
-                Image(systemName: "play.fill")
-                    .resizable()
-                    .foregroundColor(.green)
-                    .frame(width: 16, height: 16)
-            }
-            .frame(width: 45, height: 45)
-            .padding(EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0))
-        }
+        .schwarzerCard()
+        .schwarzerAccentBar()
         .contextMenu {
             ProgramMenuView(program: program, path: $path)
 

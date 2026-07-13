@@ -38,6 +38,8 @@ struct BottleListEntry: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(name)
+                    .font(.schwarzerMono(13))
+                    .foregroundColor(SchwarzerTheme.textPrimary)
                 Spacer()
                 if runningCount > 0 {
                     Text("\(runningCount)")

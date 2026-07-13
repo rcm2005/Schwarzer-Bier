@@ -33,10 +33,16 @@ struct RenameView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                TextField("rename.name", text: $name)
+            ZStack {
+                SchwarzerTheme.background.ignoresSafeArea()
+                SchwarzerTheme.backgroundGradient.ignoresSafeArea()
+
+                Form {
+                    TextField("rename.name", text: $name)
+                }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
             }
-            .formStyle(.grouped)
             .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -57,6 +63,8 @@ struct RenameView: View {
                 submit()
             }
         }
+        .preferredColorScheme(.dark)
+        .tint(SchwarzerTheme.accent)
         .fixedSize(horizontal: false, vertical: true)
         .frame(minWidth: ViewWidth.small)
     }

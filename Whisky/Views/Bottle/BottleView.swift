@@ -27,6 +27,7 @@ enum BottleStage {
     case gameConfigs
 }
 
+// swiftlint:disable:next type_body_length
 struct BottleView: View {
     @ObservedObject var bottle: Bottle
     @State private var path = NavigationPath()
@@ -39,52 +40,92 @@ struct BottleView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                LazyVGrid(columns: gridLayout, alignment: .center) {
-                    ForEach(bottle.pinnedPrograms, id: \.id) { pinnedProgram in
-                        PinView(
-                            bottle: bottle,
-                            program: pinnedProgram.program,
-                            pin: pinnedProgram.pin,
-                            path: $path,
-                            toast: $toast
-                        )
-                    }
-                    PinAddView(bottle: bottle)
-                }
-                .padding()
-                Form {
-                    NavigationLink(value: BottleStage.programs) {
-                        Label("tab.programs", systemImage: "list.bullet")
-                    }
-                    .accessibilityIdentifier("nav.installedPrograms")
-                    NavigationLink(value: BottleStage.config) {
-                        Label("tab.config", systemImage: "gearshape")
-                    }
-                    .accessibilityIdentifier("nav.bottleConfiguration")
-                    NavigationLink(value: BottleStage.processes) {
+            ZStack {
+                SchwarzerTheme.background.ignoresSafeArea()
+                SchwarzerTheme.backgroundGradient.ignoresSafeArea()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
                         HStack {
-                            Label("tab.processes", systemImage: "hockey.puck.circle")
-                            let count = ProcessRegistry.shared.getProcessCount(for: bottle)
-                            if count > 0 {
-                                Text("\(count)")
-                                    .font(.caption2)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.blue.opacity(0.15))
-                                    .clipShape(Capsule())
-                                    .foregroundStyle(.blue)
+                            Text("LAUNCHER / PINS")
+                                .font(.schwarzerLabel())
+                                .foregroundColor(SchwarzerTheme.accent)
+                                .tracking(2)
+                            BlinkingCursor()
+                            Spacer()
+                        }
+                        .padding(.horizontal)
+                        .padding(.top, 16)
+
+                        LazyVGrid(columns: gridLayout, alignment: .center, spacing: 16) {
+                            ForEach(bottle.pinnedPrograms, id: \.id) { pinnedProgram in
+                                PinView(
+                                    bottle: bottle,
+                                    program: pinnedProgram.program,
+                                    pin: pinnedProgram.pin,
+                                    path: $path,
+                                    toast: $toast
+                                )
+                            }
+                            PinAddView(bottle: bottle)
+                        }
+                        .padding(.horizontal)
+
+                        Form {
+                            Section {
+                                NavigationLink(value: BottleStage.programs) {
+                                    Label("tab.programs", systemImage: "list.bullet")
+                                        .font(.schwarzerMono(13))
+                                        .foregroundColor(SchwarzerTheme.textPrimary)
+                                }
+                                .listRowBackground(SchwarzerTheme.surfaceTranslucent)
+                                .accessibilityIdentifier("nav.installedPrograms")
+                                NavigationLink(value: BottleStage.config) {
+                                    Label("tab.config", systemImage: "gearshape")
+                                        .font(.schwarzerMono(13))
+                                        .foregroundColor(SchwarzerTheme.textPrimary)
+                                }
+                                .listRowBackground(SchwarzerTheme.surfaceTranslucent)
+                                .accessibilityIdentifier("nav.bottleConfiguration")
+                                NavigationLink(value: BottleStage.processes) {
+                                    HStack {
+                                        Label("tab.processes", systemImage: "hockey.puck.circle")
+                                            .font(.schwarzerMono(13))
+                                            .foregroundColor(SchwarzerTheme.textPrimary)
+                                        let count = ProcessRegistry.shared.getProcessCount(for: bottle)
+                                        if count > 0 {
+                                            Text("\(count)")
+                                                .font(.caption2)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(.blue.opacity(0.15))
+                                                .clipShape(Capsule())
+                                                .foregroundStyle(.blue)
+                                        }
+                                    }
+                                }
+                                .listRowBackground(SchwarzerTheme.surfaceTranslucent)
+                                .accessibilityIdentifier("nav.runningProcesses")
+                                NavigationLink(value: BottleStage.gameConfigs) {
+                                    Label("tab.gameConfigs", systemImage: "gamecontroller")
+                                        .font(.schwarzerMono(13))
+                                        .foregroundColor(SchwarzerTheme.textPrimary)
+                                }
+                                .listRowBackground(SchwarzerTheme.surfaceTranslucent)
+                                .accessibilityIdentifier("nav.gameConfigurations")
+                            } header: {
+                                Text("MANAGEMENT")
+                                    .font(.schwarzerLabel())
+                                    .foregroundColor(SchwarzerTheme.textMuted)
+                                    .tracking(2)
                             }
                         }
+                        .formStyle(.grouped)
+                        .scrollDisabled(true)
+                        .scrollContentBackground(.hidden)
                     }
-                    .accessibilityIdentifier("nav.runningProcesses")
-                    NavigationLink(value: BottleStage.gameConfigs) {
-                        Label("tab.gameConfigs", systemImage: "gamecontroller")
-                    }
-                    .accessibilityIdentifier("nav.gameConfigurations")
                 }
-                .formStyle(.grouped)
-                .scrollDisabled(true)
+                .scrollContentBackground(.hidden)
             }
             .bottomBar {
                 HStack {
@@ -267,6 +308,8 @@ struct BottleView: View {
                 ProgramView(program: program)
             }
         }
+        .preferredColorScheme(.dark)
+        .tint(SchwarzerTheme.accent)
     }
 
     private func updateStartMenu() async {

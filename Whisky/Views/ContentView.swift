@@ -22,6 +22,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WhiskyKit
 
+// swiftlint:disable:next type_body_length
 struct ContentView: View {
     @AppStorage("selectedBottleURL") private var selectedBottleURL: URL?
     @EnvironmentObject var bottleVM: BottleVM
@@ -40,11 +41,18 @@ struct ContentView: View {
     @State private var toast: ToastData?
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            detail
+        ZStack {
+            SchwarzerTheme.background.ignoresSafeArea()
+            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
+
+            NavigationSplitView {
+                sidebar
+            } detail: {
+                detail
+            }
         }
+        .preferredColorScheme(.dark)
+        .tint(SchwarzerTheme.accent)
         .toast($toast)
         .onReceive(NotificationCenter.default.publisher(for: .zombieProcessesCleaned)) { notification in
             if let count = notification.userInfo?["count"] as? Int, count > 0 {
@@ -84,6 +92,7 @@ struct ContentView: View {
                     showBottleCreation.toggle()
                 } label: {
                     Image(systemName: "plus")
+                        .foregroundColor(SchwarzerTheme.accent)
                         .help("button.createBottle")
                 }
                 .accessibilityIdentifier("toolbar.createBottle")
@@ -102,6 +111,7 @@ struct ContentView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundColor(SchwarzerTheme.accent)
                         .help("button.refresh")
                         .rotationEffect(refreshAnimation)
                 }
@@ -202,6 +212,8 @@ struct ContentView: View {
                             if bottle.inFlight {
                                 HStack {
                                     Text(bottle.settings.name)
+                                        .font(.schwarzerMono(12))
+                                        .foregroundColor(SchwarzerTheme.textMuted)
                                     Spacer()
                                     ProgressView().controlSize(.small)
                                 }
@@ -212,6 +224,8 @@ struct ContentView: View {
                                         .foregroundStyle(.orange)
                                         .font(.caption)
                                     Text(bottle.settings.name)
+                                        .font(.schwarzerMono(12))
+                                        .foregroundColor(SchwarzerTheme.textMuted)
                                     Spacer()
                                     Button {
                                         Task { await bottle.remove(delete: false) }
@@ -240,6 +254,13 @@ struct ContentView: View {
             .animation(.default, value: bottleVM.bottles)
             .animation(.default, value: bottleFilter)
             .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .background(
+                ZStack {
+                    SchwarzerTheme.background
+                    SchwarzerTheme.backgroundGradient
+                }
+            )
             .accessibilityIdentifier("bottleSidebar")
             .searchable(text: $bottleFilter, placement: .sidebar)
             .onChange(of: newlyCreatedBottleURL) { _, url in
@@ -263,19 +284,39 @@ struct ContentView: View {
             }
         } else {
             if bottleVM.bottles.isEmpty || bottleVM.countActive() == 0, bottlesLoaded {
-                VStack {
-                    Text("main.createFirst")
-                    Button {
-                        showBottleCreation.toggle()
-                    } label: {
-                        HStack {
-                            Image(systemName: "plus")
-                            Text("button.createBottle")
+                ZStack {
+                    SchwarzerTheme.background.ignoresSafeArea()
+                    SchwarzerTheme.backgroundGradient.ignoresSafeArea()
+
+                    VStack(spacing: 16) {
+                        Image(systemName: "wineglass")
+                            .font(.system(size: 48, weight: .thin))
+                            .foregroundColor(SchwarzerTheme.textMuted.opacity(0.3))
+
+                        HStack(spacing: 0) {
+                            Text("main.createFirst")
+                                .font(.schwarzerMono(14))
+                                .foregroundColor(SchwarzerTheme.textSecondary)
+                            BlinkingCursor()
                         }
-                        .padding(6)
+
+                        Button {
+                            showBottleCreation.toggle()
+                        } label: {
+                            HStack {
+                                Image(systemName: "plus")
+                                Text("button.createBottle")
+                            }
+                            .font(.schwarzerMono(12))
+                            .padding(6)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(SchwarzerTheme.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .shadow(color: SchwarzerTheme.glowShadow, radius: 10)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.accentColor)
                 }
             }
         }

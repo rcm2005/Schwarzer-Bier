@@ -1,0 +1,70 @@
+//
+//  BottomBar.swift
+//  Whisky
+//
+//  This file is part of Whisky.
+//
+//  Whisky is free software: you can redistribute it and/or modify it under the terms
+//  of the GNU General Public License as published by the Free Software Foundation,
+//  either version 3 of the License, or (at your option) any later version.
+//
+//  Whisky is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+//  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//  See the GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License along with Whisky.
+//  If not, see https://www.gnu.org/licenses/.
+//
+
+import SwiftUI
+
+extension View {
+    func bottomBar<Content>(
+        @ViewBuilder content: () -> Content
+    ) -> some View where Content: View {
+        modifier(BottomBarViewModifier(barContent: content()))
+    }
+}
+
+private struct BottomBarViewModifier<BarContent>: ViewModifier where BarContent: View {
+    var barContent: BarContent
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
+                        .overlay(SchwarzerTheme.border)
+                    barContent
+                }
+                .background(SchwarzerTheme.surfaceTranslucent)
+                .buttonStyle(BottomBarButtonStyle())
+            }
+    }
+}
+
+struct BottomBarButtonStyle: PrimitiveButtonStyle {
+    @State private var isHovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.trigger()
+        } label: {
+            configuration.label
+                .font(.schwarzerMono(12))
+                .foregroundColor(SchwarzerTheme.accent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(isHovered ? SchwarzerTheme.accent.opacity(0.1) : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(isHovered ? SchwarzerTheme.accent.opacity(0.3) : SchwarzerTheme.border, lineWidth: 0.5)
+                )
+                .scaleEffect(isHovered ? 1.02 : 1.0)
+                .animation(SchwarzerTheme.hoverAnimation, value: isHovered)
+                .onHover { isHovered = $0 }
+        }
+        .buttonStyle(.plain)
+    }
+}

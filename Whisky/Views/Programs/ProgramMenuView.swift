@@ -16,6 +16,7 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import AppKit
 import SwiftUI
 import WhiskyKit
 
@@ -25,6 +26,7 @@ struct ProgramMenuView: View {
 
     var body: some View {
         Button("button.run", systemImage: "play") {
+            Telemetry.capture(.firstProgramLaunchAttempted)
             program.run()
         }
         .labelStyle(.titleAndIcon)
@@ -35,14 +37,39 @@ struct ProgramMenuView: View {
             .labelStyle(.titleAndIcon)
 
             let buttonName = program.pinned
-            ? String(localized: "button.unpin")
-            : String(localized: "button.pin")
+                ? String(localized: "button.unpin")
+                : String(localized: "button.pin")
 
             Button(buttonName, systemImage: "pin") {
                 program.pinned.toggle()
             }
             .labelStyle(.titleAndIcon)
             .symbolVariant(program.pinned ? .slash : .none)
+        }
+        if program.isClickOnce {
+            Section {
+                Button(
+                    String(localized: "program.clickonce.copyUrl"),
+                    systemImage: "link"
+                ) {
+                    if let deploymentURL = ClickOnceManager.shared.deploymentURL(for: program.url) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(
+                            deploymentURL.absoluteString, forType: .string
+                        )
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                Button(
+                    String(localized: "program.clickonce.remove"),
+                    systemImage: "trash",
+                    role: .destructive
+                ) {
+                    try? FileManager.default.removeItem(at: program.url)
+                    Task { await program.bottle.updateInstalledPrograms() }
+                }
+                .labelStyle(.titleAndIcon)
+            }
         }
     }
 }

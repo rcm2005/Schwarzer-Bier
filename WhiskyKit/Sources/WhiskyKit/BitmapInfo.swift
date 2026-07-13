@@ -16,8 +16,8 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import Foundation
 import AppKit
+import Foundation
 
 public struct BitmapInfoHeader: Hashable {
     public let size: UInt32
@@ -34,6 +34,16 @@ public struct BitmapInfoHeader: Hashable {
 
     public let originDirection: BitmapOriginDirection
     public let colorFormat: ColorFormat
+
+    /// Largest icon edge we will render. Real Windows icons top out at 256px;
+    /// 1024 is a generous ceiling. width/height are file-controlled and can be
+    /// near Int32.max in a crafted file, which would otherwise drive an
+    /// effectively unbounded allocation and pixel loop (a denial-of-service).
+    private static let maxDimension: Int32 = 1_024
+
+    /// Upper bound on the color-table length we will read. A palette never
+    /// exceeds 256 entries; `clrUsed` is file-controlled and can claim billions.
+    private static let maxColorTableEntries: UInt32 = 256
 
     init(handle: FileHandle, offset: UInt64) {
         var offset = offset
@@ -66,6 +76,21 @@ public struct BitmapInfoHeader: Hashable {
 
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     func renderBitmap(handle: FileHandle, offset: UInt64) -> NSImage? {
+        // Reject crafted dimensions before allocating or looping. width/height
+        // come straight from the file and can be non-positive or near Int32.max.
+        let actualHeight = abs(height)
+        guard width > 0, actualHeight > 0,
+              width <= Self.maxDimension, actualHeight <= Self.maxDimension
+        else {
+            return nil
+        }
+        // A bitmap palette never legitimately exceeds 256 entries. Clamping a
+        // larger clrUsed would leave the read cursor inside the palette when the
+        // pixel loop starts, silently rendering garbage — reject it as malformed.
+        guard clrUsed <= Self.maxColorTableEntries else {
+            return nil
+        }
+
         var offset = offset
         let colorTable = buildColorTable(offset: &offset, handle: handle)
 
@@ -73,10 +98,10 @@ public struct BitmapInfoHeader: Hashable {
 
         // Handle bitfields later if necessary
 
-        for _ in 0..<Int(height / 2) {
+        for _ in 0 ..< Int(actualHeight / 2) {
             var pixelRow: [ColorQuad] = []
 
-            for _ in 0..<width {
+            for _ in 0 ..< width {
                 switch colorFormat {
                 case .indexed1:
                     // Swift has no data type equivelent to a single bit
@@ -103,10 +128,12 @@ public struct BitmapInfoHeader: Hashable {
                     let red = sample & 0x001F
                     let green = (sample & 0x03E0) >> 5
                     let blue = (sample & 0x7C00) >> 10
-                    pixels.append(ColorQuad(red: UInt8(red),
-                                            green: UInt8(green),
-                                            blue: UInt8(blue),
-                                            alpha: 1))
+                    pixelRow.append(ColorQuad(
+                        red: UInt8(red),
+                        green: UInt8(green),
+                        blue: UInt8(blue),
+                        alpha: 255
+                    ))
                     offset += 2
                 case .sampled24:
                     let blue = handle.extract(UInt8.self, offset: offset) ?? 0
@@ -115,10 +142,12 @@ public struct BitmapInfoHeader: Hashable {
                     offset += 1
                     let red = handle.extract(UInt8.self, offset: offset) ?? 0
                     offset += 1
-                    pixelRow.append(ColorQuad(red: red,
-                                              green: green,
-                                              blue: blue,
-                                              alpha: 1))
+                    pixelRow.append(ColorQuad(
+                        red: red,
+                        green: green,
+                        blue: blue,
+                        alpha: 255
+                    ))
                 case .sampled32:
                     let blue = handle.extract(UInt8.self, offset: offset) ?? 0
                     offset += 1
@@ -128,10 +157,12 @@ public struct BitmapInfoHeader: Hashable {
                     offset += 1
                     let alpha = handle.extract(UInt8.self, offset: offset) ?? 0
                     offset += 1
-                    pixelRow.append(ColorQuad(red: red,
-                                              green: green,
-                                              blue: blue,
-                                              alpha: alpha))
+                    pixelRow.append(ColorQuad(
+                        red: red,
+                        green: green,
+                        blue: blue,
+                        alpha: alpha
+                    ))
                 case .unknown:
                     break
                 }
@@ -150,7 +181,10 @@ public struct BitmapInfoHeader: Hashable {
     func buildColorTable(offset: inout UInt64, handle: FileHandle) -> [ColorQuad] {
         var colorTable: [ColorQuad] = []
 
-        for _ in 0..<clrUsed {
+        // renderBitmap rejects clrUsed above the cap before calling this; the
+        // clamp is a backstop so a future caller can't loop unbounded either.
+        let entryCount = min(clrUsed, Self.maxColorTableEntries)
+        for _ in 0 ..< entryCount {
             let blue = handle.extract(UInt8.self, offset: offset) ?? 0
             offset += 1
             let green = handle.extract(UInt8.self, offset: offset) ?? 0
@@ -158,10 +192,12 @@ public struct BitmapInfoHeader: Hashable {
             let red = handle.extract(UInt8.self, offset: offset) ?? 0
             offset += 2
 
-            colorTable.append(ColorQuad(red: red,
-                                        green: green,
-                                        blue: blue,
-                                        alpha: Int(red) + Int(green) + Int(blue) == 0 ? 0 : 255))
+            colorTable.append(ColorQuad(
+                red: red,
+                green: green,
+                blue: blue,
+                alpha: Int(red) + Int(green) + Int(blue) == 0 ? 0 : 255
+            ))
         }
 
         return colorTable
@@ -174,19 +210,23 @@ public struct BitmapInfoHeader: Hashable {
             let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
             let quadStride = MemoryLayout<ColorQuad>.stride
 
-            if let providerRef = CGDataProvider(data: Data(bytes: &pixels,
-                                                           count: pixels.count * quadStride) as CFData) {
-                if let cgImg = CGImage(width: Int(width),
-                                       height: Int(height / 2),
-                                       bitsPerComponent: 8,
-                                       bitsPerPixel: 32,
-                                       bytesPerRow: Int(width) * quadStride,
-                                       space: CGColorSpaceCreateDeviceRGB(),
-                                       bitmapInfo: bitmapInfo,
-                                       provider: providerRef,
-                                       decode: nil,
-                                       shouldInterpolate: true,
-                                       intent: .defaultIntent) {
+            if let providerRef = CGDataProvider(data: Data(
+                bytes: &pixels,
+                count: pixels.count * quadStride
+            ) as CFData) {
+                if let cgImg = CGImage(
+                    width: Int(width),
+                    height: Int(abs(height) / 2),
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 32,
+                    bytesPerRow: Int(width) * quadStride,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: bitmapInfo,
+                    provider: providerRef,
+                    decode: nil,
+                    shouldInterpolate: true,
+                    intent: .defaultIntent
+                ) {
                     return NSImage(cgImage: cgImg, size: .zero)
                 }
             }

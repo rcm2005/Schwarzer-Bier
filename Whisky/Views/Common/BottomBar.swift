@@ -19,14 +19,14 @@
 import SwiftUI
 
 extension View {
-    func bottomBar<Content>(
-        @ViewBuilder content: () -> Content
-    ) -> some View where Content: View {
+    func bottomBar(
+        @ViewBuilder content: () -> some View
+    ) -> some View {
         modifier(BottomBarViewModifier(barContent: content()))
     }
 }
 
-private struct BottomBarViewModifier<BarContent>: ViewModifier where BarContent: View {
+private struct BottomBarViewModifier<BarContent: View>: ViewModifier {
     var barContent: BarContent
 
     func body(content: Content) -> some View {
@@ -34,37 +34,40 @@ private struct BottomBarViewModifier<BarContent>: ViewModifier where BarContent:
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     Divider()
-                        .overlay(SchwarzerTheme.border)
                     barContent
                 }
-                .background(SchwarzerTheme.surfaceTranslucent)
+                .background(.regularMaterial)
                 .buttonStyle(BottomBarButtonStyle())
             }
     }
 }
 
 struct BottomBarButtonStyle: PrimitiveButtonStyle {
-    @State private var isHovered = false
-
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.trigger()
         } label: {
             configuration.label
-                .font(.schwarzerMono(12))
-                .foregroundColor(SchwarzerTheme.accent)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(isHovered ? SchwarzerTheme.accent.opacity(0.1) : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(isHovered ? SchwarzerTheme.accent.opacity(0.3) : SchwarzerTheme.border, lineWidth: 0.5)
-                )
-                .scaleEffect(isHovered ? 1.02 : 1.0)
-                .animation(SchwarzerTheme.hoverAnimation, value: isHovered)
-                .onHover { isHovered = $0 }
+                .foregroundStyle(.foreground)
         }
-        .buttonStyle(.plain)
+    }
+}
+
+#Preview {
+    Form {
+        Text(String("Hello World"))
+    }
+    .formStyle(.grouped)
+    .bottomBar {
+        HStack {
+            Spacer()
+            Button {} label: {
+                Text(String("Button 1"))
+            }
+            Button {} label: {
+                Text(String("Button 2"))
+            }
+        }
+        .padding()
     }
 }

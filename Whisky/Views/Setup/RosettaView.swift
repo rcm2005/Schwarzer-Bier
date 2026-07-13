@@ -26,76 +26,57 @@ struct RosettaView: View {
     @Binding var showSetup: Bool
 
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-            VStack {
-                Text("setup.rosetta")
-                    .font(.schwarzerTitle())
-                    .schwarzerGradientText()
-                Text("setup.rosetta.subtitle")
-                    .font(.schwarzerBody())
-                    .foregroundColor(SchwarzerTheme.textSecondary)
-                Spacer()
-                Group {
-                    if installing {
-                        ProgressView()
-                            .scaleEffect(2)
-                            .tint(SchwarzerTheme.accent)
+        VStack {
+            Text("setup.rosetta")
+                .font(.title)
+                .fontWeight(.bold)
+            Text("setup.rosetta.subtitle")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Group {
+                if installing {
+                    ProgressView()
+                        .scaleEffect(2)
+                } else {
+                    if successful {
+                        Image(systemName: "checkmark.circle")
+                            .resizable()
+                            .foregroundStyle(.green)
+                            .frame(width: 80, height: 80)
                     } else {
-                        if successful {
-                            Image(systemName: "checkmark.circle")
+                        VStack {
+                            Image(systemName: "xmark.circle")
                                 .resizable()
-                                .foregroundStyle(SchwarzerTheme.success)
+                                .foregroundStyle(.red)
                                 .frame(width: 80, height: 80)
-                        } else {
-                            VStack {
-                                Image(systemName: "xmark.circle")
-                                    .resizable()
-                                    .foregroundStyle(SchwarzerTheme.danger)
-                                    .frame(width: 80, height: 80)
-                                    .padding(.bottom, 20)
-                                Text("setup.rosetta.fail")
-                                    .font(.schwarzerBody())
-                                    .foregroundColor(SchwarzerTheme.textSecondary)
-                            }
+                                .padding(.bottom, 20)
+                            Text("setup.rosetta.fail")
+                                .font(.subheadline)
                         }
-                    }
-                }
-                Spacer()
-                HStack {
-                    if !successful {
-                        Button("setup.quit") {
-                            exit(0)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.schwarzerMono(12))
-                        .foregroundColor(SchwarzerTheme.textSecondary)
-                        .keyboardShortcut(.cancelAction)
-                        Spacer()
-                        Button("setup.retry") {
-                            installing = true
-                            successful = true
-
-                            Task.detached {
-                                await checkOrInstall()
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .font(.schwarzerMono(12))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
-                        .background(SchwarzerTheme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .keyboardShortcut(.defaultAction)
                     }
                 }
             }
+            Spacer()
+            HStack {
+                if !successful {
+                    Button("setup.quit") {
+                        exit(0)
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("setup.retry") {
+                        installing = true
+                        successful = true
+
+                        Task.detached {
+                            await checkOrInstall()
+                        }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
         .frame(width: 400, height: 200)
         .onAppear {
             Task.detached {

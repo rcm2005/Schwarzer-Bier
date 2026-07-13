@@ -38,15 +38,14 @@ struct ActionView: View {
 
     var body: some View {
         HStack(alignment: subtitle.isEmpty ? .center : .top) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading) {
                 Text(text)
-                    .font(.schwarzerMono(13))
-                    .foregroundColor(SchwarzerTheme.textPrimary)
+                    .foregroundStyle(.primary)
 
                 if !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.schwarzerMono(11))
-                        .foregroundColor(SchwarzerTheme.textSecondary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                         .truncationMode(.middle)
                         .lineLimit(2)
                         .help(subtitle)
@@ -56,15 +55,6 @@ struct ActionView: View {
             Button(actionName) {
                 action()
             }
-            .buttonStyle(.plain)
-            .font(.schwarzerMono(12))
-            .foregroundColor(SchwarzerTheme.accent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(SchwarzerTheme.accent.opacity(0.3), lineWidth: 0.5)
-            )
         }
     }
 }

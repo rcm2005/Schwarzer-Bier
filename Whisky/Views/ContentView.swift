@@ -16,12 +16,12 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import AppKit
+import SemanticVersion
 import SwiftUI
 import UniformTypeIdentifiers
 import WhiskyKit
-import SemanticVersion
 
-// swiftlint:disable:next type_body_length
 struct ContentView: View {
     @AppStorage("selectedBottleURL") private var selectedBottleURL: URL?
     @EnvironmentObject var bottleVM: BottleVM
@@ -37,35 +37,62 @@ struct ContentView: View {
     @State private var refreshAnimation: Angle = .degrees(0)
 
     @State private var bottleFilter = ""
+    @State private var toast: ToastData?
 
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-            NavigationSplitView {
-                sidebar
-            } detail: {
-                detail
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            detail
+        }
+        .toast($toast)
+        .onReceive(NotificationCenter.default.publisher(for: .zombieProcessesCleaned)) { notification in
+            if let count = notification.userInfo?["count"] as? Int, count > 0 {
+                withAnimation {
+                    toast = ToastData(
+                        message: String(
+                            format: String(localized: "cleanup.zombies.toast"),
+                            count
+                        ),
+                        style: .info
+                    )
+                }
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
+        .alert(
+            "bottle.creation.failed.title",
+            isPresented: Binding(
+                get: { bottleVM.bottleCreationAlert != nil },
+                set: { if !$0 { bottleVM.bottleCreationAlert = nil } }
+            ),
+            presenting: bottleVM.bottleCreationAlert
+        ) { alert in
+            Button("bottle.creation.failed.copyDiagnostics") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(alert.diagnostics, forType: .string)
+            }
+            Button("open.logs") {
+                WhiskyApp.openLogsFolder()
+            }
+            Button("button.ok", role: .cancel) {}
+        } message: { alert in
+            Text(alert.message)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showBottleCreation.toggle()
                 } label: {
                     Image(systemName: "plus")
-                        .foregroundColor(SchwarzerTheme.accent)
                         .help("button.createBottle")
                 }
+                .accessibilityIdentifier("toolbar.createBottle")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     bottleVM.loadBottles()
                     if let bottle = bottleVM.bottles.first(where: { $0.url == selected }) {
-                        bottle.updateInstalledPrograms()
+                        Task { await bottle.updateInstalledPrograms() }
                     }
                     triggerRefresh.toggle()
                     withAnimation(.default) {
@@ -75,7 +102,6 @@ struct ContentView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
-                        .foregroundColor(SchwarzerTheme.accent)
                         .help("button.refresh")
                         .rotationEffect(refreshAnimation)
                 }
@@ -88,18 +114,32 @@ struct ContentView: View {
             SetupView(showSetup: $showSetup, firstTime: false)
         }
         .sheet(item: $openedFileURL) { url in
-            FileOpenView(fileURL: url,
-                         currentBottle: selected,
-                         bottles: bottleVM.bottles)
+            FileOpenView(
+                fileURL: url,
+                currentBottle: selected,
+                bottles: bottleVM.bottles,
+                toast: $toast
+            )
         }
-        .onChange(of: selected) {
-            selectedBottleURL = selected
-        }
-        .onChange(of: bottleVM.bottles) {
-            // If the selected bottle vanished (e.g. creation failed and was rolled back),
-            // don't keep pointing at a URL that no longer exists in the array.
-            if let selected, !bottleVM.bottles.contains(where: { $0.url == selected }) {
-                self.selected = nil
+        .onChange(of: selected) { oldValue, newValue in
+            selectedBottleURL = newValue
+
+            // Check if previous bottle had running processes
+            guard let oldURL = oldValue,
+                  let oldBottle = bottleVM.bottles.first(where: { $0.url == oldURL })
+            else { return }
+
+            let count = ProcessRegistry.shared.getProcessCount(for: oldBottle)
+            guard count > 0 else { return }
+
+            switch oldBottle.settings.closeWithProcessesPolicy {
+            case .alwaysKeepRunning:
+                break
+            case .alwaysStop:
+                Wine.killBottle(bottle: oldBottle)
+                ProcessRegistry.shared.clearRegistry(for: oldBottle.url)
+            case .ask:
+                showProcessCloseAlert(for: oldBottle)
             }
         }
         .handlesExternalEvents(preferring: [], allowing: ["*"])
@@ -118,20 +158,27 @@ struct ContentView: View {
                 }
             }
 
+            // Skip the first-launch setup sheet and update check under UI testing:
+            // tests run without a runtime, so this would otherwise drop a modal
+            // sheet over the main window and race every toolbar interaction.
+            guard !WhiskyApp.isUITesting else { return }
+
             if !WhiskyWineInstaller.isWhiskyWineInstalled() {
                 showSetup = true
             }
             let task = Task.detached {
-                return await WhiskyWineInstaller.shouldUpdateWhiskyWine()
+                await WhiskyWineInstaller.shouldUpdateWhiskyWine()
             }
             let updateInfo = await task.value
             if updateInfo.0 {
                 let alert = NSAlert()
                 alert.messageText = String(localized: "update.whiskywine.title")
-                alert.informativeText = String(format: String(localized: "update.whiskywine.description"),
-                                               String(WhiskyWineInstaller.whiskyWineVersion()
-                                                      ?? SemanticVersion(0, 0, 0)),
-                                               String(updateInfo.1))
+                alert.informativeText = String(
+                    format: String(localized: "update.whiskywine.description"),
+                    String(WhiskyWineInstaller.whiskyWineVersion()
+                        ?? SemanticVersion(0, 0, 0)),
+                    String(updateInfo.1)
+                )
                 alert.alertStyle = .warning
                 alert.addButton(withTitle: String(localized: "update.whiskywine.update"))
                 alert.addButton(withTitle: String(localized: "button.removeAlert.cancel"))
@@ -155,36 +202,45 @@ struct ContentView: View {
                             if bottle.inFlight {
                                 HStack {
                                     Text(bottle.settings.name)
-                                        .font(.schwarzerMono(12))
-                                        .foregroundColor(SchwarzerTheme.textMuted)
                                     Spacer()
                                     ProgressView().controlSize(.small)
                                 }
                                 .opacity(0.5)
+                            } else if !bottle.isAvailable {
+                                HStack {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                        .font(.caption)
+                                    Text(bottle.settings.name)
+                                    Spacer()
+                                    Button {
+                                        Task { await bottle.remove(delete: false) }
+                                    } label: {
+                                        Image(systemName: "xmark.circle")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("button.removeFromList.help")
+                                }
+                                .opacity(0.6)
+                                .selectionDisabled(true)
                             } else {
-                                BottleListEntry(bottle: bottle, selected: $selected, refresh: $triggerRefresh)
-                                    .selectionDisabled(!bottle.isAvailable)
+                                BottleListEntry(
+                                    bottle: bottle,
+                                    selected: $selected,
+                                    refresh: $triggerRefresh,
+                                    toast: $toast
+                                )
                             }
                         }
                         .id(bottle.url)
                     }
-                } header: {
-                    Text("BOTTLES")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
                 }
             }
             .animation(.default, value: bottleVM.bottles)
             .animation(.default, value: bottleFilter)
             .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .background(
-                ZStack {
-                    SchwarzerTheme.background
-                    SchwarzerTheme.backgroundGradient
-                }
-            )
+            .accessibilityIdentifier("bottleSidebar")
             .searchable(text: $bottleFilter, placement: .sidebar)
             .onChange(of: newlyCreatedBottleURL) { _, url in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -199,109 +255,27 @@ struct ContentView: View {
 
     @ViewBuilder
     var detail: some View {
-        if let bottleURL = selected {
-            if let bottle = bottleVM.bottles.first(where: { $0.url == bottleURL }) {
-                if bottle.inFlight {
-                    ZStack {
-                        SchwarzerTheme.background.ignoresSafeArea()
-                        SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-                        VStack(spacing: 16) {
-                            ProgressView()
-                                .controlSize(.large)
-                                .tint(SchwarzerTheme.accent)
-
-                            HStack(spacing: 0) {
-                                Text(bottle.settings.name.isEmpty
-                                     ? "creating bottle..."
-                                     : "creating \(bottle.settings.name)...")
-                                    .font(.schwarzerMono(14))
-                                    .foregroundColor(SchwarzerTheme.textSecondary)
-                                BlinkingCursor()
-                            }
-                        }
-                    }
-                } else {
-                    ZStack {
-                        SchwarzerTheme.background.ignoresSafeArea()
-                        SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-                        BottleView(bottle: bottle)
-                            .id(bottle.url)
-                    }
-                }
-            } else {
-                ZStack {
-                    SchwarzerTheme.background.ignoresSafeArea()
-                    SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-                    VStack(spacing: 16) {
-                        ProgressView()
-                            .controlSize(.large)
-                            .tint(SchwarzerTheme.accent)
-
-                        HStack(spacing: 0) {
-                            Text("loading bottle details...")
-                                .font(.schwarzerMono(14))
-                                .foregroundColor(SchwarzerTheme.textSecondary)
-                            BlinkingCursor()
-                        }
-                    }
-                }
+        if let bottle = selected {
+            if let bottle = bottleVM.bottles.first(where: { $0.url == bottle }) {
+                BottleView(bottle: bottle)
+                    .disabled(bottle.inFlight)
+                    .id(bottle.url)
             }
         } else {
-            if (bottleVM.bottles.isEmpty || bottleVM.countActive() == 0) && bottlesLoaded {
-                ZStack {
-                    SchwarzerTheme.background.ignoresSafeArea()
-                    SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-                    VStack(spacing: 16) {
-                        Image(systemName: "wineglass")
-                            .font(.system(size: 48, weight: .thin))
-                            .foregroundColor(SchwarzerTheme.textMuted.opacity(0.3))
-
-                        HStack(spacing: 0) {
-                            Text("select a bottle to begin")
-                                .font(.schwarzerMono(14))
-                                .foregroundColor(SchwarzerTheme.textSecondary)
-                            BlinkingCursor()
+            if bottleVM.bottles.isEmpty || bottleVM.countActive() == 0, bottlesLoaded {
+                VStack {
+                    Text("main.createFirst")
+                    Button {
+                        showBottleCreation.toggle()
+                    } label: {
+                        HStack {
+                            Image(systemName: "plus")
+                            Text("button.createBottle")
                         }
-
-                        Button {
-                            showBottleCreation.toggle()
-                        } label: {
-                            HStack {
-                                Image(systemName: "plus")
-                                Text("button.createBottle")
-                            }
-                            .font(.schwarzerMono(12))
-                            .padding(6)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(SchwarzerTheme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .shadow(color: SchwarzerTheme.glowShadow, radius: 10)
+                        .padding(6)
                     }
-                }
-            } else {
-                ZStack {
-                    SchwarzerTheme.background.ignoresSafeArea()
-                    SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-                    VStack(spacing: 16) {
-                        Image(systemName: "wineglass")
-                            .font(.system(size: 48, weight: .thin))
-                            .foregroundColor(SchwarzerTheme.textMuted.opacity(0.3))
-
-                        HStack(spacing: 0) {
-                            Text("select a bottle to begin")
-                                .font(.schwarzerMono(14))
-                                .foregroundColor(SchwarzerTheme.textSecondary)
-                            BlinkingCursor()
-                        }
-                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.accentColor)
                 }
             }
         }
@@ -315,6 +289,43 @@ struct ContentView: View {
             bottleVM.bottles
                 .filter { $0.settings.name.localizedCaseInsensitiveContains(bottleFilter) }
                 .sorted()
+        }
+    }
+}
+
+// MARK: - Process Close Confirmation
+
+extension ContentView {
+    @MainActor
+    func showProcessCloseAlert(for bottle: Bottle) {
+        let checkbox = NSButton(
+            checkboxWithTitle: String(localized: "bottle.close.remember"),
+            target: nil,
+            action: nil
+        )
+        let alert = NSAlert()
+        alert.messageText = String(localized: "bottle.close.confirm.title")
+        alert.informativeText = String(localized: "bottle.close.confirm.message")
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: String(localized: "bottle.close.keepRunning"))
+        let stopButton = alert.addButton(withTitle: String(localized: "bottle.close.stopBottle"))
+        stopButton.hasDestructiveAction = true
+        alert.accessoryView = checkbox
+
+        let response = alert.runModal()
+
+        if response == .alertFirstButtonReturn {
+            // Keep Running (default)
+            if checkbox.state == .on {
+                bottle.settings.closeWithProcessesPolicy = .alwaysKeepRunning
+            }
+        } else if response == .alertSecondButtonReturn {
+            // Stop Bottle
+            if checkbox.state == .on {
+                bottle.settings.closeWithProcessesPolicy = .alwaysStop
+            }
+            Wine.killBottle(bottle: bottle)
+            ProcessRegistry.shared.clearRegistry(for: bottle.url)
         }
     }
 }

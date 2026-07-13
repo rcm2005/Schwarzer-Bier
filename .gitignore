@@ -90,3 +90,22 @@ fastlane/test_output
 # https://github.com/johnno1962/injectionforxcode
 
 iOSInjectionProject/
+
+# Audit tooling
+.planning/
+__pycache__/
+.venv/
+
+# Local analysis/agent tool run artifacts (not part of the app)
+strix_runs/
+
+# Claude Code
+CLAUDE.md
+plans/
+.claude/
+mise.toml
+
+# Never commit exported signing material (see docs/ReleaseWorkflow.md credential continuity)
+sparkle_ed25519_private.key*
+developer_id.p12*
+*.age

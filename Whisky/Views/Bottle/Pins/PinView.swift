@@ -24,6 +24,7 @@ struct PinView: View {
     @ObservedObject var program: Program
     @State var pin: PinnedProgram
     @Binding var path: NavigationPath
+    @Binding var toast: ToastData?
 
     @State private var image: Image?
     @State private var showRenameSheet = false
@@ -31,35 +32,37 @@ struct PinView: View {
     @State private var opening: Bool = false
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack {
             Group {
-                if let image = image {
+                if let image {
                     image
                         .resizable()
-                        .aspectRatio(contentMode: .fit)
                 } else {
                     Image(systemName: "app.dashed")
                         .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .foregroundColor(SchwarzerTheme.accent.opacity(0.6))
                 }
             }
-            .frame(width: 36, height: 36)
-            .scaleEffect(opening ? 1.5 : 1)
+            .frame(width: 45, height: 45)
+            .scaleEffect(opening ? 2 : 1)
             .opacity(opening ? 0 : 1)
-
-            Spacer(minLength: 0)
-
+            Spacer()
             Text(name)
-                .font(.schwarzerMono(11))
-                .foregroundColor(SchwarzerTheme.textPrimary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2, reservesSpace: true)
         }
-        .frame(width: 105, height: 105)
+        .frame(width: 90, height: 90)
         .padding(10)
-        .schwarzerCard()
-        .schwarzerAccentBar()
+        .overlay {
+            HStack {
+                Spacer()
+                Image(systemName: "play.fill")
+                    .resizable()
+                    .foregroundColor(.green)
+                    .frame(width: 16, height: 16)
+            }
+            .frame(width: 45, height: 45)
+            .padding(EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0))
+        }
         .contextMenu {
             ProgramMenuView(program: program, path: $path)
 
@@ -82,12 +85,8 @@ struct PinView: View {
         }
         .task {
             name = pin.name
-            guard let peFile = program.peFile else { return }
-            let task = Task.detached {
-                guard let image = peFile.bestIcon() else { return nil as Image? }
-                return Image(nsImage: image)
-            }
-            self.image = await task.value
+            let icon = await IconCache.shared.iconOrFallback(for: program.url, peFile: program.peFile)
+            self.image = Image(nsImage: icon)
         }
         .onChange(of: name) {
             if let index = bottle.settings.pins.firstIndex(where: {
@@ -108,6 +107,14 @@ struct PinView: View {
             }
         }
 
-        program.run()
+        // Capture modifier flags synchronously before entering async context
+        let useTerminal = NSEvent.modifierFlags.contains(.shift)
+        Telemetry.capture(.firstProgramLaunchAttempted)
+        Task {
+            let result = await program.launchWithUserMode(useTerminal: useTerminal)
+            withAnimation {
+                toast = result.toastData
+            }
+        }
     }
 }

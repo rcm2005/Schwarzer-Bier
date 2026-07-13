@@ -16,76 +16,299 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+// swiftlint:disable file_length
+import CryptoKit
 import Foundation
+import os
 import SemanticVersion
 
+private let logger = Logger(subsystem: Bundle.whiskyBundleIdentifier, category: "WhiskyWineInstaller")
+
+/// Errors thrown by ``WhiskyWineInstaller/install(from:)``.
+public enum WhiskyWineInstallError: LocalizedError, Equatable {
+    /// The downloaded tarball was not found at the expected path — typically the
+    /// OS purged the temporary download before installation ran.
+    case tarballNotFound
+
+    public var errorDescription: String? {
+        switch self {
+        case .tarballNotFound:
+            String(localized: "setup.whiskywine.error.tarballMissing")
+        }
+    }
+}
+
+/// Manages the installation and updates of the WhiskyWine runtime.
+///
+/// `WhiskyWineInstaller` handles downloading, installing, and managing the
+/// Wine runtime that Whisky uses to run Windows applications. It provides
+/// version checking, update detection, and installation/uninstallation.
+///
+/// ## Overview
+///
+/// WhiskyWine is a custom Wine build bundled with Whisky. This class manages
+/// its lifecycle within the application's Library directory.
+///
+/// ## Checking Installation Status
+///
+/// ```swift
+/// if WhiskyWineInstaller.isWhiskyWineInstalled() {
+///     if let version = WhiskyWineInstaller.whiskyWineVersion() {
+///         print("WhiskyWine version: \(version)")
+///     }
+/// } else {
+///     // Prompt user to install
+/// }
+/// ```
+///
+/// ## Installing WhiskyWine
+///
+/// ```swift
+/// // After downloading the tarball
+/// do {
+///     try WhiskyWineInstaller.install(from: downloadedTarballURL)
+/// } catch {
+///     // Surface the failure cause to the user
+/// }
+/// ```
+///
+/// ## Topics
+///
+/// ### File Locations
+/// - ``applicationFolder``
+/// - ``libraryFolder``
+/// - ``binFolder``
+///
+/// ### Installation Status
+/// - ``isWhiskyWineInstalled()``
+/// - ``whiskyWineVersion()``
+///
+/// ### Installation Management
+/// - ``install(from:)``
+/// - ``uninstall()``
+/// - ``shouldUpdateWhiskyWine()``
 public class WhiskyWineInstaller {
-    /// The Whisky application folder
+    /// The root application support folder for Whisky.
+    ///
+    /// Located at `~/Library/Application Support/{bundle-identifier}/`.
     public static let applicationFolder = FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask
-        )[0].appending(path: Bundle.whiskyBundleIdentifier)
+    )[0].appending(path: Bundle.whiskyBundleIdentifier)
 
-    /// The folder of all the libfrary files
+    /// The folder containing all library files including Wine and DXVK.
+    ///
+    /// Located at `~/Library/Application Support/{bundle-identifier}/Libraries/`.
     public static let libraryFolder = applicationFolder.appending(path: "Libraries")
 
-    /// URL to the installed `wine` `bin` directory
+    /// The URL to the Wine binary directory.
+    ///
+    /// This folder contains `wine64`, `wineserver`, and other Wine executables.
     public static let binFolder: URL = libraryFolder.appending(path: "Wine").appending(path: "bin")
 
+    /// Checks whether WhiskyWine is currently installed and usable.
+    ///
+    /// Requires both a readable version plist *and* the `wine64` binary on disk:
+    /// a half-extracted or partially-removed runtime can leave the plist behind
+    /// without the binary, and reporting that as "installed" makes every bottle
+    /// fail confusingly instead of prompting a re-install.
+    ///
+    /// - Returns: `true` only if the runtime is present and runnable.
     public static func isWhiskyWineInstalled() -> Bool {
-        if whiskyWineVersion() != nil {
-            return true
-        }
-        let searchPaths = [
-            "/usr/local/opt/game-porting-toolkit/bin/wine64",
-            "/opt/homebrew/bin/wine64",
-            "/usr/local/bin/wine64",
-            "/usr/local/homebrew/bin/wine64"
-        ]
-        for path in searchPaths where FileManager.default.isExecutableFile(atPath: path) {
-            return true
-        }
-        return false
+        isRuntimePresent(inLibraryFolder: libraryFolder)
     }
 
-    @discardableResult
-    public static func install(from: URL) -> Bool {
+    /// Whether a usable runtime exists under `folder` — both the version plist
+    /// and the `wine64` binary the app actually executes. Factored out of
+    /// ``isWhiskyWineInstalled()`` so it can be tested against a temp directory.
+    static func isRuntimePresent(inLibraryFolder folder: URL) -> Bool {
+        let versionPlist = folder.appending(path: "WhiskyWineVersion").appendingPathExtension("plist")
+        guard whiskyWineInfo(at: versionPlist) != nil else { return false }
+
+        // Mirrors `Wine.wineBinary` (binFolder/wine64), the executable used to
+        // launch every program — if it's missing the runtime isn't usable.
+        let wineBinary = folder.appending(path: "Wine").appending(path: "bin").appending(path: "wine64")
+        return FileManager.default.fileExists(atPath: wineBinary.path(percentEncoded: false))
+    }
+
+    /// Installs WhiskyWine from a downloaded tarball.
+    ///
+    /// This method extracts the WhiskyWine tarball to the application support
+    /// directory. If WhiskyWine is already installed, it is replaced.
+    ///
+    /// - Parameter from: The URL to the downloaded tarball file.
+    /// - Note: The tarball is NOT deleted after extraction. Call ``cleanupTarball(at:)``
+    ///   after verifying installation success with ``isWhiskyWineInstalled()``.
+    /// - Throws: ``WhiskyWineInstallError/tarballNotFound`` if the tarball is gone,
+    ///   or a `TarError`/`CocoaError` if extraction or the destination rebuild fails.
+    ///   The cause propagates so callers can surface the specific reason.
+    ///
+    /// - Important: Ensure the tarball is from a trusted source.
+    public static func install(from: URL) throws {
+        try install(tarball: from, into: applicationFolder)
+    }
+
+    /// Extracts a WhiskyWine tarball into `destination`, replacing any existing
+    /// `Libraries/` runtime there. Factored out of ``install(from:)`` so
+    /// extraction can be tested against a temporary directory without touching
+    /// the real application support folder.
+    ///
+    /// Only the `Libraries` subfolder is removed before extraction. The
+    /// destination is the live Application Support folder, which also holds
+    /// unrelated app state (e.g. the analytics SDK's anonymous ID and queued
+    /// events) — wiping the whole folder destroyed that state on every runtime
+    /// install and update.
+    static func install(tarball: URL, into destination: URL) throws {
+        // Verify the tarball exists before modifying the destination, so a
+        // purged temp file can't leave the destination half-rebuilt.
+        guard FileManager.default.fileExists(atPath: tarball.path) else {
+            throw WhiskyWineInstallError.tarballNotFound
+        }
+
+        let existingRuntime = destination.appending(path: "Libraries")
+        if FileManager.default.fileExists(atPath: existingRuntime.path) {
+            try FileManager.default.removeItem(at: existingRuntime)
+        }
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+
+        try Tar.untar(tarBall: tarball, toURL: destination)
+    }
+
+    /// Computes the SHA-256 of a file by streaming it in chunks.
+    ///
+    /// The archive can be several hundred megabytes, so the file is hashed
+    /// incrementally rather than read fully into memory.
+    ///
+    /// - Parameter url: The file to hash.
+    /// - Returns: The lowercase hex SHA-256 digest, or `nil` if the file cannot
+    ///   be opened or read.
+    public static func sha256(ofFileAt url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            logger.error("Cannot open \(url.path) to compute SHA-256")
+            return nil
+        }
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        let chunkSize = 1 << 20 // 1 MiB
         do {
-            if !FileManager.default.fileExists(atPath: applicationFolder.path) {
-                try FileManager.default.createDirectory(at: applicationFolder, withIntermediateDirectories: true)
-            } else {
-                // Recreate it
-                try FileManager.default.removeItem(at: applicationFolder)
-                try FileManager.default.createDirectory(at: applicationFolder, withIntermediateDirectories: true)
+            while true {
+                // `read(upToCount:)` returns nil at EOF and may return an empty
+                // (non-nil) Data on some streams; treat both as "no more bytes".
+                guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else {
+                    break
+                }
+                hasher.update(data: chunk)
             }
-
-            try Tar.untar(tarBall: from, toURL: applicationFolder)
-            try FileManager.default.removeItem(at: from)
-
-            // The tarball extracting without error isn't proof the runtime is usable:
-            // a truncated/HTML download (e.g. a 404 page saved as .tar.gz) can still
-            // "extract" nothing useful. Confirm the actual wine64 binary landed.
-            let wineBinaryPath = binFolder.appending(path: "wine64").path(percentEncoded: false)
-            guard whiskyWineVersion() != nil, FileManager.default.isExecutableFile(atPath: wineBinaryPath) else {
-                print("WhiskyWine install produced no usable wine64 binary at \(wineBinaryPath)")
-                return false
-            }
-            return true
         } catch {
-            print("Failed to install WhiskyWine: \(error)")
-            return false
+            logger.error("Failed reading \(url.path) for SHA-256: \(error.localizedDescription)")
+            return nil
+        }
+
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The outcome of checking a downloaded archive against an expected digest.
+    public enum IntegrityResult: Equatable, Sendable {
+        /// The file's digest matched the expected value.
+        case match
+        /// The file hashed successfully but did not match. Carries the actual
+        /// lowercase-hex digest so callers can report it in diagnostics.
+        case mismatch(actual: String)
+        /// The file could not be read to compute a digest.
+        case unreadable
+    }
+
+    /// Checks a file's SHA-256 against an expected hex digest.
+    ///
+    /// This is an integrity check — it confirms the downloaded archive is the
+    /// exact bytes the runtime metadata advertised, catching truncated or
+    /// corrupted downloads before install. It is not a substitute for the
+    /// transport-level trust provided by HTTPS.
+    ///
+    /// - Parameters:
+    ///   - url: The file to check.
+    ///   - expected: The expected SHA-256 as a hex string (compared
+    ///     case-insensitively).
+    /// - Returns: ``IntegrityResult/match``, ``IntegrityResult/mismatch(actual:)``,
+    ///   or ``IntegrityResult/unreadable``.
+    public static func integrityResult(
+        forFileAt url: URL,
+        expectedSHA256 expected: String
+    ) -> IntegrityResult {
+        guard let actual = sha256(ofFileAt: url) else { return .unreadable }
+        return actual.caseInsensitiveCompare(expected) == .orderedSame ? .match : .mismatch(actual: actual)
+    }
+
+    /// Removes the installation tarball after successful installation.
+    ///
+    /// Call this method only after ``isWhiskyWineInstalled()`` returns `true`
+    /// to ensure the tarball is preserved for retry attempts if installation fails.
+    ///
+    /// - Parameter url: The URL to the tarball file to remove.
+    public static func cleanupTarball(at url: URL) {
+        do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } catch {
+            logger.warning("Failed to cleanup tarball: \(error.localizedDescription)")
         }
     }
 
+    /// Removes the installed WhiskyWine runtime.
+    ///
+    /// This deletes the Libraries folder containing Wine and DXVK.
+    /// Existing bottles are not affected, but they will not be able
+    /// to run programs until WhiskyWine is reinstalled.
     public static func uninstall() {
         do {
             try FileManager.default.removeItem(at: libraryFolder)
         } catch {
-            print("Failed to uninstall WhiskyWine: \(error)")
+            logger.error("Failed to uninstall WhiskyWine: \(error.localizedDescription)")
         }
     }
 
+    /// Removes everything Whisky has stored under Application Support: the
+    /// WhiskyWine runtime and every bottle whose plist registration lives in
+    /// the default bottles list. Caller is responsible for confirming with
+    /// the user — this is destructive and unrecoverable.
+    ///
+    /// Bottles stored at custom paths outside the default bottles directory
+    /// are not removed; their tracking entries are dropped from the
+    /// `BottleData` plist but the on-disk bottle directories are preserved
+    /// to avoid surprising users who relocated bottles intentionally.
+    public static func uninstallAll() {
+        // Drop the runtime first so partial failures still leave a coherent state.
+        uninstall()
+
+        // Default bottles directory (matches `Bottle.defaultBottlesDirectory`).
+        let defaultBottles = applicationFolder.appending(path: "Bottles")
+        if FileManager.default.fileExists(atPath: defaultBottles.path(percentEncoded: false)) {
+            do {
+                try FileManager.default.removeItem(at: defaultBottles)
+            } catch {
+                logger.error("Failed to remove default bottles folder: \(error.localizedDescription)")
+            }
+        }
+
+        // BottleData.plist registers bottle paths; remove it so a reinstall
+        // starts with no orphaned entries pointing at deleted directories.
+        let bottleData = applicationFolder.appending(path: "BottleData.plist")
+        if FileManager.default.fileExists(atPath: bottleData.path(percentEncoded: false)) {
+            try? FileManager.default.removeItem(at: bottleData)
+        }
+    }
+
+    /// Checks if a newer version of WhiskyWine is available.
+    ///
+    /// This method compares the locally installed version against the
+    /// remote version plist to determine if an update is available.
+    ///
+    /// - Returns: A tuple containing:
+    ///   - A boolean indicating whether an update is available.
+    ///   - The remote version if an update is available, or `0.0.0` otherwise.
     public static func shouldUpdateWhiskyWine() async -> (Bool, SemanticVersion) {
-        let versionPlistURL = "https://data.getwhisky.app/Wine/WhiskyWineVersion.plist"
+        let versionPlistURL = DistributionConfig.versionPlistURL
         let localVersion = whiskyWineVersion()
 
         var remoteVersion: SemanticVersion?
@@ -94,7 +317,7 @@ public class WhiskyWineInstaller {
             remoteVersion = await withCheckedContinuation { continuation in
                 URLSession(configuration: .ephemeral).dataTask(with: URLRequest(url: remoteUrl)) { data, _, error in
                     do {
-                        if error == nil, let data = data {
+                        if error == nil, let data {
                             let decoder = PropertyListDecoder()
                             let remoteInfo = try decoder.decode(WhiskyWineVersion.self, from: data)
                             let remoteVersion = remoteInfo.version
@@ -102,11 +325,11 @@ public class WhiskyWineInstaller {
                             continuation.resume(returning: remoteVersion)
                             return
                         }
-                        if let error = error {
-                            print(error)
+                        if let error {
+                            logger.warning("Failed to fetch remote version: \(error.localizedDescription)")
                         }
                     } catch {
-                        print(error)
+                        logger.warning("Failed to decode remote version: \(error.localizedDescription)")
                     }
 
                     continuation.resume(returning: nil)
@@ -114,7 +337,7 @@ public class WhiskyWineInstaller {
             }
         }
 
-        if let localVersion = localVersion, let remoteVersion = remoteVersion {
+        if let localVersion, let remoteVersion {
             if localVersion < remoteVersion {
                 return (true, remoteVersion)
             }
@@ -123,23 +346,73 @@ public class WhiskyWineInstaller {
         return (false, SemanticVersion(0, 0, 0))
     }
 
+    /// Returns the version of the installed WhiskyWine runtime.
+    ///
+    /// - Returns: The semantic version of the installed WhiskyWine,
+    ///   or `nil` if WhiskyWine is not installed or the version
+    ///   file cannot be read.
     public static func whiskyWineVersion() -> SemanticVersion? {
-        do {
-            let versionPlist = libraryFolder
-                .appending(path: "WhiskyWineVersion")
-                .appendingPathExtension("plist")
+        whiskyWineInfo()?.version
+    }
 
+    /// The bundled DXVK (macOS) version recorded in the installed runtime's
+    /// version plist, or `nil` if WhiskyWine is not installed or the plist does
+    /// not record a DXVK version.
+    public static func whiskyWineDXVKVersion() -> String? {
+        whiskyWineInfo()?.dxvkVersion
+    }
+
+    /// The bundled DXMT version recorded in the installed runtime's version
+    /// plist, or `nil` if WhiskyWine is not installed or the runtime predates
+    /// the DXMT payload (< v3.1.0). `nil` means the DXMT graphics backend is
+    /// unavailable.
+    public static func whiskyWineDXMTVersion() -> String? {
+        whiskyWineInfo()?.dxmtVersion
+    }
+
+    /// Whether `backend` can actually be selected against the currently
+    /// installed runtime. Extends the pure
+    /// ``GraphicsBackend/isAvailable(runtimeInfo:)`` version gate with DXMT's
+    /// payload-variant capability check: only the *native* DXMT payload is
+    /// usable per-bottle, so an older builtin-variant payload (present but it
+    /// would silently redirect to wined3d) must not appear selectable.
+    public static func isBackendAvailable(_ backend: GraphicsBackend) -> Bool {
+        let versionAvailable = backend.isAvailable(runtimeInfo: whiskyWineInfo())
+        guard backend == .dxmt else { return versionAvailable }
+        return versionAvailable && Wine.isDXMTRuntimeNative()
+    }
+
+    /// Reads the full version record from the installed WhiskyWine runtime.
+    ///
+    /// - Returns: The decoded ``WhiskyWineVersion``, or `nil` if WhiskyWine is
+    ///   not installed or the version file cannot be read.
+    public static func whiskyWineInfo() -> WhiskyWineVersion? {
+        let versionPlist = libraryFolder
+            .appending(path: "WhiskyWineVersion")
+            .appendingPathExtension("plist")
+        return whiskyWineInfo(at: versionPlist)
+    }
+
+    /// Reads a WhiskyWine version record from a plist at an arbitrary URL.
+    ///
+    /// ``whiskyWineInfo()`` resolves the installed location; this overload reads
+    /// any plist URL (also convenient for tests).
+    ///
+    /// - Parameter url: The location of a `WhiskyWineVersion.plist` file.
+    /// - Returns: The decoded record, or `nil` if it is missing or malformed.
+    public static func whiskyWineInfo(at url: URL) -> WhiskyWineVersion? {
+        do {
             let decoder = PropertyListDecoder()
-            let data = try Data(contentsOf: versionPlist)
-            let info = try decoder.decode(WhiskyWineVersion.self, from: data)
-            return info.version
+            let data = try Data(contentsOf: url)
+            return try decoder.decode(WhiskyWineVersion.self, from: data)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // Expected when WhiskyWine simply isn't installed yet.
+            logger.debug("WhiskyWine version plist absent: \(error.localizedDescription)")
+            return nil
         } catch {
-            print(error)
+            // Present but unreadable/undecodable — likely a corrupt install.
+            logger.error("WhiskyWine version plist unreadable, likely corrupt: \(error.localizedDescription)")
             return nil
         }
     }
-}
-
-struct WhiskyWineVersion: Codable {
-    var version: SemanticVersion = SemanticVersion(1, 0, 0)
 }

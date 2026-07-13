@@ -1,5 +1,5 @@
 //
-//  PortableExecutable+COFFFileHeader.swift
+//  COFFFileHeader.swift
 //  WhiskyKit
 //
 //  This file is part of Whisky.
@@ -18,6 +18,8 @@
 
 import Foundation
 
+/// Intentionally not marked public to avoid Swift 6 redundant access modifiers.
+/// Nested types remain public to preserve the API surface.
 extension PEFile {
     /// COFF File Header (Object and Image)
     ///

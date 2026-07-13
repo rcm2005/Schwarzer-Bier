@@ -1,3 +1,4 @@
+// swiftlint:disable file_length
 //
 //  ConfigView.swift
 //  Whisky
@@ -16,233 +17,219 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import os
 import SwiftUI
 import WhiskyKit
 
-// swiftlint:disable file_length
-// Grew past the default 400-line limit once every section picked up
-// SchwarzerTheme styling; kept as one file since the sections stay simple.
-
-enum LoadingState {
-    case loading
-    case modifying
-    case success
-    case failed
-}
+private let logger = Logger(subsystem: Bundle.whiskyBundleIdentifier, category: "ConfigView")
 
 // swiftlint:disable:next type_body_length
 struct ConfigView: View {
     @ObservedObject var bottle: Bottle
-    @State private var buildVersion: Int = 0
-    @State private var retinaMode: Bool = false
+    @State private var buildVersion: String = ""
+    @State private var retinaModeState: RetinaModeState = .unknown
     @State private var dpiConfig: Int = 96
     @State private var winVersionLoadingState: LoadingState = .loading
     @State private var buildVersionLoadingState: LoadingState = .loading
     @State private var retinaModeLoadingState: LoadingState = .loading
     @State private var dpiConfigLoadingState: LoadingState = .loading
     @State private var dpiSheetPresented: Bool = false
+    @State private var showStabilityDiagnostics: Bool = false
+    @State private var stabilityDiagnosticReport: String = ""
+    @State private var showDiagnosticExportSheet: Bool = false
+    @State private var showCrashDiagnosticsSheet: Bool = false
+    @State private var latestDiagnosis: CrashDiagnosis?
+    @State private var latestDiagnosisLogText: String = ""
+    @State private var latestDiagnosisProgram: Program?
+    @State private var isRepairingPrefix: Bool = false
+    @State private var prefixRepairResult: PrefixRepairResult?
+    @State private var gameConfigSnapshot: GameConfigSnapshot?
+    @State private var showRevertConfirmation: Bool = false
+    @State private var showTroubleshootingWizard: Bool = false
+    @State private var hasActiveSession: Bool = false
+
+    private let sessionStore = TroubleshootingSessionStore()
+
+    private enum PrefixRepairResult: Identifiable {
+        case success
+        case failure(String)
+
+        var id: String {
+            switch self {
+            case .success: "success"
+            case let .failure(msg): "failure:\(msg)"
+            }
+        }
+    }
+
     @AppStorage("wineSectionExpanded") private var wineSectionExpanded: Bool = true
-    @AppStorage("dxvkSectionExpanded") private var dxvkSectionExpanded: Bool = true
-    @AppStorage("metalSectionExpanded") private var metalSectionExpanded: Bool = true
+    @AppStorage("performanceSectionExpanded") private var performanceSectionExpanded: Bool = true
+    @AppStorage("launcherSectionExpanded") private var launcherSectionExpanded: Bool = false
+    @AppStorage("inputSectionExpanded") private var inputSectionExpanded: Bool = false
+    @AppStorage("dllOverrideSectionExpanded") private var dllOverrideSectionExpanded: Bool = false
+    @AppStorage("cleanupSectionExpanded") private var cleanupSectionExpanded: Bool = false
 
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
+        Form {
+            WineConfigSection(
+                bottle: bottle,
+                isExpanded: $wineSectionExpanded,
+                buildVersion: $buildVersion,
+                retinaModeState: $retinaModeState,
+                dpiConfig: $dpiConfig,
+                winVersionLoadingState: $winVersionLoadingState,
+                buildVersionLoadingState: $buildVersionLoadingState,
+                retinaModeLoadingState: $retinaModeLoadingState,
+                dpiConfigLoadingState: $dpiConfigLoadingState,
+                dpiSheetPresented: $dpiSheetPresented,
+                onRetryBuildVersion: loadBuildName,
+                onRetryRetinaMode: loadRetinaMode,
+                onRetryDpi: loadDpi
+            )
+            LauncherConfigSection(bottle: bottle, isExpanded: $launcherSectionExpanded)
+            InputConfigSection(bottle: bottle, isExpanded: $inputSectionExpanded)
+            GraphicsConfigSection(bottle: bottle)
+            AudioConfigSection(bottle: bottle)
+            ResolutionConfigSection(bottle: bottle)
+            PerformanceConfigSection(bottle: bottle, isExpanded: $performanceSectionExpanded)
+            DLLOverrideConfigSection(bottle: bottle, isExpanded: $dllOverrideSectionExpanded)
+            DependencyConfigSection(bottle: bottle)
+            gameConfigRevertSection
+            Section("Diagnostics") {
+                Text("Analyze Wine crash output for troubleshooting guidance")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-            Form {
-                Section(isExpanded: $wineSectionExpanded) {
-                    SettingItemView(title: "config.winVersion", loadingState: winVersionLoadingState) {
-                        Picker("config.winVersion", selection: $bottle.settings.windowsVersion) {
-                            ForEach(WinVersion.allCases.reversed(), id: \.self) {
-                                Text($0.pretty())
-                                    .font(.schwarzerMono(12))
-                            }
-                        }
-                        .tint(SchwarzerTheme.accent)
+                if hasActiveSession {
+                    TroubleshootingEntryBanner(bannerType: .resumeSession) {
+                        showTroubleshootingWizard = true
                     }
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    SettingItemView(title: "config.buildVersion", loadingState: buildVersionLoadingState) {
-                        TextField("config.buildVersion", value: $buildVersion, formatter: NumberFormatter())
-                            .font(.schwarzerMono(12))
-                            .multilineTextAlignment(.trailing)
-                            .textFieldStyle(PlainTextFieldStyle())
-                            .onSubmit {
-                                buildVersionLoadingState = .modifying
-                                Task(priority: .userInitiated) {
-                                    do {
-                                        try await Wine.changeBuildVersion(bottle: bottle, version: buildVersion)
-                                        buildVersionLoadingState = .success
-                                    } catch {
-                                        print("Failed to change build version")
-                                        buildVersionLoadingState = .failed
-                                    }
-                                }
-                            }
-                    }
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    SettingItemView(title: "config.retinaMode", loadingState: retinaModeLoadingState) {
-                        Toggle("config.retinaMode", isOn: $retinaMode)
-                            .tint(SchwarzerTheme.accent)
-                            .onChange(of: retinaMode, { _, newValue in
-                                Task(priority: .userInitiated) {
-                                    retinaModeLoadingState = .modifying
-                                    do {
-                                        try await Wine.changeRetinaMode(bottle: bottle, retinaMode: newValue)
-                                        retinaModeLoadingState = .success
-                                    } catch {
-                                        print("Failed to change build version")
-                                        retinaModeLoadingState = .failed
-                                    }
-                                }
-                            })
-                    }
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    Picker("config.enhancedSync", selection: $bottle.settings.enhancedSync) {
-                        Text("config.enhancedSync.none").tag(EnhancedSync.none)
-                            .font(.schwarzerMono(12))
-                        Text("config.enhacnedSync.esync").tag(EnhancedSync.esync)
-                            .font(.schwarzerMono(12))
-                        Text("config.enhacnedSync.msync").tag(EnhancedSync.msync)
-                            .font(.schwarzerMono(12))
-                    }
-                    .tint(SchwarzerTheme.accent)
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    SettingItemView(title: "config.dpi", loadingState: dpiConfigLoadingState) {
-                        Button("config.inspect") {
-                            dpiSheetPresented = true
-                        }
-                        .buttonStyle(.plain)
-                        .font(.schwarzerMono(12))
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .stroke(SchwarzerTheme.accent.opacity(0.3), lineWidth: 0.5)
-                        )
-                        .sheet(isPresented: $dpiSheetPresented) {
-                            DPIConfigSheetView(
-                                dpiConfig: $dpiConfig,
-                                isRetinaMode: $retinaMode,
-                                presented: $dpiSheetPresented
-                            )
-                        }
-                    }
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    if #available(macOS 15, *) {
-                        Toggle(isOn: $bottle.settings.avxEnabled) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("config.avx")
-                                    .font(.schwarzerMono(13))
-                                if bottle.settings.avxEnabled {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .symbolRenderingMode(.multicolor)
-                                            .font(.subheadline)
-                                        Text("config.avx.warning")
-                                            .fontWeight(.light)
-                                            .font(.subheadline)
-                                            .foregroundColor(SchwarzerTheme.warning)
-                                    }
-                                }
-                            }
-                        }
-                        .tint(SchwarzerTheme.accent)
-                        .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-                    }
-                } header: {
-                    Text("config.title.wine")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
                 }
 
-                Section(isExpanded: $dxvkSectionExpanded) {
-                    Toggle(isOn: $bottle.settings.dxvk) {
-                        Text("config.dxvk")
-                            .font(.schwarzerMono(13))
-                    }
-                    .tint(SchwarzerTheme.accent)
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    Toggle(isOn: $bottle.settings.dxvkAsync) {
-                        Text("config.dxvk.async")
-                            .font(.schwarzerMono(13))
-                    }
-                    .tint(SchwarzerTheme.accent)
-                    .disabled(!bottle.settings.dxvk)
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    Picker("config.dxvkHud", selection: $bottle.settings.dxvkHud) {
-                        Text("config.dxvkHud.full").tag(DXVKHUD.full)
-                        Text("config.dxvkHud.partial").tag(DXVKHUD.partial)
-                        Text("config.dxvkHud.fps").tag(DXVKHUD.fps)
-                        Text("config.dxvkHud.off").tag(DXVKHUD.off)
-                    }
-                    .tint(SchwarzerTheme.accent)
-                    .disabled(!bottle.settings.dxvk)
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-                } header: {
-                    Text("config.title.dxvk")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
+                Button(String(localized: "troubleshooting.entry.startGuided")) {
+                    showTroubleshootingWizard = true
                 }
 
-                Section(isExpanded: $metalSectionExpanded) {
-                    Toggle(isOn: $bottle.settings.metalHud) {
-                        Text("config.metalHud")
-                            .font(.schwarzerMono(13))
-                    }
-                    .tint(SchwarzerTheme.accent)
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    Toggle(isOn: $bottle.settings.metalTrace) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("config.metalTrace")
-                                .font(.schwarzerMono(13))
-                            Text("config.metalTrace.info")
-                                .font(.system(size: 11))
-                                .foregroundColor(SchwarzerTheme.textMuted)
-                        }
-                    }
-                    .tint(SchwarzerTheme.accent)
-                    .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                    if let device = MTLCreateSystemDefaultDevice() {
-                        if device.supportsFamily(.apple9) {
-                            Toggle(isOn: $bottle.settings.dxrEnabled) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("config.dxr")
-                                        .font(.schwarzerMono(13))
-                                    Text("config.dxr.info")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(SchwarzerTheme.textMuted)
-                                }
-                            }
-                            .tint(SchwarzerTheme.accent)
-                            .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-                        }
-                    }
-                } header: {
-                    Text("config.title.metal")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
+                Button("Export Diagnostic Report\u{2026}") {
+                    loadLatestDiagnosisAndExport()
                 }
+                .disabled(latestDiagnosis == nil && mostRecentlyDiagnosedProgram == nil)
+
+                Button("View Latest Diagnosis") {
+                    loadLatestDiagnosisAndView()
+                }
+                .disabled(mostRecentlyDiagnosedProgram == nil)
+
+                TroubleshootingHistoryView(
+                    bottleURL: bottle.url,
+                    programURL: nil
+                )
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            Section("Stability") {
+                Button("Generate Stability Diagnostics") {
+                    Task {
+                        stabilityDiagnosticReport = await StabilityDiagnostics.generateDiagnosticReport(for: bottle)
+                        showStabilityDiagnostics = true
+                    }
+                }
+                .help("Generates a bounded, privacy-safe report for issue triage.")
+
+                Button {
+                    Task {
+                        isRepairingPrefix = true
+                        defer {
+                            bottle.clearWineUsernameCache()
+                            isRepairingPrefix = false
+                        }
+                        do {
+                            try await Wine.repairPrefix(bottle: bottle)
+                            // Validate immediately after repair to confirm directories were created
+                            let result = WinePrefixValidation.validatePrefix(for: bottle)
+                            if result.isValid {
+                                prefixRepairResult = .success
+                            } else {
+                                prefixRepairResult = .failure(
+                                    String(localized: "config.repairPrefix.validationFailed")
+                                )
+                            }
+                        } catch {
+                            prefixRepairResult = .failure(error.localizedDescription)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text("config.repairPrefix")
+                        if isRepairingPrefix {
+                            ProgressView()
+                                .controlSize(.small)
+                                .padding(.leading, 4)
+                        }
+                    }
+                }
+                .disabled(isRepairingPrefix)
+                .help("config.repairPrefix.help")
+            }
+            CleanupConfigSection(bottle: bottle, isExpanded: $cleanupSectionExpanded)
         }
+        .formStyle(.grouped)
         .animation(.whiskyDefault, value: wineSectionExpanded)
-        .animation(.whiskyDefault, value: dxvkSectionExpanded)
-        .animation(.whiskyDefault, value: metalSectionExpanded)
+        .animation(.whiskyDefault, value: launcherSectionExpanded)
+        .animation(.whiskyDefault, value: inputSectionExpanded)
+        .animation(.whiskyDefault, value: performanceSectionExpanded)
+        .animation(.whiskyDefault, value: dllOverrideSectionExpanded)
+        .animation(.whiskyDefault, value: cleanupSectionExpanded)
+        .sheet(isPresented: $showTroubleshootingWizard) {
+            TroubleshootingWizardView(
+                bottle: bottle,
+                program: nil,
+                entryContext: .bottleDiagnostics(bottleURL: bottle.url)
+            )
+        }
+        .sheet(isPresented: $showStabilityDiagnostics) {
+            DiagnosticsReportView(
+                title: "Stability Diagnostics Report",
+                report: stabilityDiagnosticReport,
+                defaultFilenamePrefix: "whisky-stability-diagnostics"
+            )
+        }
+        .sheet(isPresented: $showDiagnosticExportSheet) {
+            if let diagnosis = latestDiagnosis, let program = latestDiagnosisProgram {
+                DiagnosticExportSheet(
+                    diagnosis: diagnosis,
+                    bottle: bottle,
+                    program: program,
+                    logFileURL: program.settings.lastLogFileURL
+                )
+            }
+        }
+        .sheet(isPresented: $showCrashDiagnosticsSheet) {
+            if let diagnosis = latestDiagnosis, let program = latestDiagnosisProgram {
+                DiagnosticsView(
+                    diagnosis: diagnosis,
+                    logText: latestDiagnosisLogText,
+                    programName: program.name,
+                    bottleName: bottle.settings.name,
+                    timestamp: program.settings.lastDiagnosisDate ?? Date()
+                )
+                .frame(minWidth: 600, minHeight: 400)
+            }
+        }
+        .alert(item: $prefixRepairResult) { result in
+            switch result {
+            case .success:
+                Alert(
+                    title: Text("config.repairPrefix.success"),
+                    message: Text("config.repairPrefix.successMessage"),
+                    dismissButton: .default(Text("button.ok"))
+                )
+            case let .failure(message):
+                Alert(
+                    title: Text("config.repairPrefix.failed"),
+                    message: Text(message),
+                    dismissButton: .default(Text("button.ok"))
+                )
+            }
+        }
         .bottomBar {
             HStack {
                 Spacer()
@@ -251,7 +238,7 @@ struct ConfigView: View {
                         do {
                             try await Wine.control(bottle: bottle)
                         } catch {
-                            print("Failed to launch control")
+                            logger.error("Failed to launch control: \(error.localizedDescription)")
                         }
                     }
                 }
@@ -260,7 +247,7 @@ struct ConfigView: View {
                         do {
                             try await Wine.regedit(bottle: bottle)
                         } catch {
-                            print("Failed to launch regedit")
+                            logger.error("Failed to launch regedit: \(error.localizedDescription)")
                         }
                     }
                 }
@@ -269,7 +256,7 @@ struct ConfigView: View {
                         do {
                             try await Wine.cfg(bottle: bottle)
                         } catch {
-                            print("Failed to launch winecfg")
+                            logger.error("Failed to launch winecfg: \(error.localizedDescription)")
                         }
                     }
                 }
@@ -281,25 +268,11 @@ struct ConfigView: View {
             winVersionLoadingState = .success
 
             loadBuildName()
+            loadRetinaMode()
+            loadDpi()
 
-            Task(priority: .userInitiated) {
-                do {
-                    retinaMode = try await Wine.retinaMode(bottle: bottle)
-                    retinaModeLoadingState = .success
-                } catch {
-                    print(error)
-                    retinaModeLoadingState = .failed
-                }
-            }
-            Task(priority: .userInitiated) {
-                do {
-                    dpiConfig = try await Wine.dpiResolution(bottle: bottle) ?? 0
-                    dpiConfigLoadingState = .success
-                } catch {
-                    print(error)
-                    dpiConfigLoadingState = .success
-                }
-            }
+            gameConfigSnapshot = GameConfigSnapshot.load(from: bottle.url)
+            hasActiveSession = sessionStore.hasActiveSession(for: bottle.url)
         }
         .onChange(of: bottle.settings.windowsVersion) { _, newValue in
             if winVersionLoadingState == .success {
@@ -312,7 +285,7 @@ struct ConfigView: View {
                         bottle.settings.windowsVersion = newValue
                         loadBuildName()
                     } catch {
-                        print(error)
+                        logger.error("Failed to change Windows version: \(error.localizedDescription)")
                         winVersionLoadingState = .failed
                     }
                 }
@@ -326,166 +299,166 @@ struct ConfigView: View {
                         try await Wine.changeDpiResolution(bottle: bottle, dpi: dpiConfig)
                         dpiConfigLoadingState = .success
                     } catch {
-                        print(error)
+                        logger.error("Failed to change DPI resolution: \(error.localizedDescription)")
                         dpiConfigLoadingState = .failed
                     }
                 }
             }
         }
     }
+}
 
+// MARK: - Loading Functions
+
+extension ConfigView {
     func loadBuildName() {
+        buildVersionLoadingState = .loading
         Task(priority: .userInitiated) {
             do {
-                if let buildVersionString = try await Wine.buildVersion(bottle: bottle) {
-                    buildVersion = Int(buildVersionString) ?? 0
-                } else {
-                    buildVersion = 0
-                }
-
+                buildVersion = try await Wine.buildVersion(bottle: bottle) ?? ""
                 buildVersionLoadingState = .success
             } catch {
-                print(error)
+                logger.error("Failed to load build version: \(error.localizedDescription)")
                 buildVersionLoadingState = .failed
             }
         }
     }
-}
 
-struct DPIConfigSheetView: View {
-    @Binding var dpiConfig: Int
-    @Binding var isRetinaMode: Bool
-    @Binding var presented: Bool
-    @State var stagedChanges: Float
-    @FocusState var textFocused: Bool
-
-    init(dpiConfig: Binding<Int>, isRetinaMode: Binding<Bool>, presented: Binding<Bool>) {
-        self._dpiConfig = dpiConfig
-        self._isRetinaMode = isRetinaMode
-        self._presented = presented
-        self.stagedChanges = Float(dpiConfig.wrappedValue)
+    func loadRetinaMode() {
+        retinaModeLoadingState = .loading
+        Task(priority: .userInitiated) {
+            do {
+                let value = try await Wine.retinaMode(bottle: bottle)
+                switch value {
+                case .some(true):
+                    retinaModeState = .enabled
+                case .some(false):
+                    retinaModeState = .disabled
+                case .none:
+                    retinaModeState = .unknown
+                }
+                retinaModeLoadingState = .success
+            } catch {
+                logger.error("Failed to get retina mode: \(error.localizedDescription)")
+                retinaModeLoadingState = .failed
+            }
+        }
     }
 
-    var body: some View {
-        VStack(spacing: 16) {
-            HStack {
-                Text("configDpi.title")
-                    .font(.schwarzerTitle())
-                    .schwarzerGradientText()
-                Spacer()
+    func loadDpi() {
+        dpiConfigLoadingState = .loading
+        Task(priority: .userInitiated) {
+            do {
+                // Wine.dpiResolution returns nil if registry key doesn't exist (expected for unedited DPI)
+                // It throws only on actual Wine/registry errors
+                dpiConfig = try await Wine.dpiResolution(bottle: bottle) ?? 0
+                dpiConfigLoadingState = .success
+            } catch {
+                logger.error("Failed to load DPI resolution: \(error.localizedDescription)")
+                dpiConfigLoadingState = .failed
             }
-            Divider()
-                .overlay(SchwarzerTheme.border)
+        }
+    }
+}
 
-            VStack(alignment: .leading, spacing: 8) {
-                Label("configDpi.preview", systemImage: "text.magnifyingglass")
-                    .font(.schwarzerMono(12))
-                    .foregroundColor(SchwarzerTheme.accent)
+// MARK: - Game Config Revert
 
-                VStack {
-                    HStack {
-                        Text("configDpi.previewText")
-                            .padding(16)
-                            .font(.system(size:
-                                (10 * CGFloat(stagedChanges)) / 72 *
-                                          (isRetinaMode ? 0.5 : 1)
-                            ))
-                            .foregroundColor(SchwarzerTheme.textPrimary)
-                        Spacer()
+extension ConfigView {
+    @ViewBuilder
+    var gameConfigRevertSection: some View {
+        if let snapshot = gameConfigSnapshot {
+            Section(String(localized: "gameConfig.revert.title")) {
+                HStack {
+                    Image(systemName: "gamecontroller.fill")
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        let timeAgo = snapshot.timestamp.formatted(
+                            .relative(presentation: .named)
+                        )
+                        Text("gameConfig.revert.applied \(snapshot.appliedEntryId) \(timeAgo)")
+                            .font(.callout)
+                        if let verbs = snapshot.installedVerbs, !verbs.isEmpty {
+                            Text(
+                                "gameConfig.revert.verbsRemain \(verbs.joined(separator: ", "))"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
                     }
-                    Spacer()
                 }
-                .frame(maxWidth: .infinity, maxHeight: 80)
-                .background(SchwarzerTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(SchwarzerTheme.border, lineWidth: 1)
+
+                Button(role: .destructive) {
+                    showRevertConfirmation = true
+                } label: {
+                    Text("gameConfig.revert.button")
+                }
+                .alert(
+                    String(localized: "gameConfig.revert.confirm.title"),
+                    isPresented: $showRevertConfirmation
+                ) {
+                    Button(
+                        String(localized: "gameConfig.revert.confirm.revert"),
+                        role: .destructive
+                    ) {
+                        revertGameConfig(snapshot)
+                    }
+                    Button("button.cancel", role: .cancel) {}
+                } message: {
+                    Text("gameConfig.revert.confirm.message")
+                }
+            }
+        }
+    }
+
+    func revertGameConfig(_ snapshot: GameConfigSnapshot) {
+        do {
+            let remainingVerbs = try GameConfigApplicator.revert(bottle: bottle, snapshot: snapshot)
+            try GameConfigSnapshot.delete(from: bottle.url)
+            gameConfigSnapshot = nil
+            if !remainingVerbs.isEmpty {
+                logger.info(
+                    "Config reverted; installed components remain: \(remainingVerbs.joined(separator: ", "))"
                 )
             }
-
-            HStack {
-                Slider(value: $stagedChanges, in: 96...480, step: 24, onEditingChanged: { _ in
-                    textFocused = false
-                })
-                .tint(SchwarzerTheme.accent)
-
-                TextField(String(), value: $stagedChanges, format: .number)
-                    .font(.schwarzerMono(12))
-                    .frame(width: 40)
-                    .focused($textFocused)
-                    .textFieldStyle(.roundedBorder)
-                Text("configDpi.dpi")
-                    .font(.schwarzerMono(12))
-                    .foregroundColor(SchwarzerTheme.textSecondary)
-            }
-            Spacer()
-            HStack {
-                Spacer()
-                Button("create.cancel") {
-                    presented = false
-                }
-                .buttonStyle(.plain)
-                .font(.schwarzerMono(12))
-                .foregroundColor(SchwarzerTheme.textSecondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(SchwarzerTheme.border, lineWidth: 0.5))
-                .keyboardShortcut(.cancelAction)
-
-                Button("button.ok") {
-                    dpiConfig = Int(stagedChanges)
-                    presented = false
-                }
-                .buttonStyle(.plain)
-                .font(.schwarzerMono(12))
-                .foregroundColor(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(SchwarzerTheme.accent)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding()
-        .background(SchwarzerTheme.background)
-        .frame(width: ViewWidth.medium, height: 260)
-    }
-}
-
-struct SettingItemView<Content: View>: View {
-    let title: String.LocalizationValue
-    let loadingState: LoadingState
-    @ViewBuilder var content: () -> Content
-
-    @Namespace private var viewId
-    @Namespace private var progressViewId
-
-    var body: some View {
-        HStack {
-            Text(String(localized: title))
-                .font(.schwarzerMono(13))
-                .foregroundColor(SchwarzerTheme.textPrimary)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack {
-                switch loadingState {
-                case .loading, .modifying:
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .controlSize(.small)
-                        .matchedGeometryEffect(id: progressViewId, in: viewId)
-                case .success:
-                    content()
-                        .labelsHidden()
-                        .disabled(loadingState != .success)
-                case .failed:
-                    Text("config.notAvailable")
-                        .font(.caption).foregroundStyle(.red)
-                        .multilineTextAlignment(.trailing)
-                }
-            }.animation(.default, value: loadingState)
+        } catch {
+            logger.error("Failed to revert game config: \(error.localizedDescription)")
         }
     }
 }
+
+// MARK: - Diagnostics Helpers
+
+extension ConfigView {
+    var mostRecentlyDiagnosedProgram: Program? {
+        bottle.programs
+            .filter { $0.settings.lastDiagnosisDate != nil }
+            .max { ($0.settings.lastDiagnosisDate ?? .distantPast) < ($1.settings.lastDiagnosisDate ?? .distantPast) }
+    }
+
+    func loadLatestDiagnosisAndExport() {
+        guard let program = mostRecentlyDiagnosedProgram,
+              let logURL = program.settings.lastLogFileURL
+        else { return }
+        Task {
+            guard let diagnosis = await Wine.classifyLastRun(logFileURL: logURL, exitCode: 1) else { return }
+            latestDiagnosis = diagnosis
+            latestDiagnosisProgram = program
+            showDiagnosticExportSheet = true
+        }
+    }
+
+    func loadLatestDiagnosisAndView() {
+        guard let program = mostRecentlyDiagnosedProgram,
+              let logURL = program.settings.lastLogFileURL
+        else { return }
+        Task {
+            guard let diagnosis = await Wine.classifyLastRun(logFileURL: logURL, exitCode: 1) else { return }
+            latestDiagnosis = diagnosis
+            latestDiagnosisProgram = program
+            latestDiagnosisLogText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+            showCrashDiagnosticsSheet = true
+        }
+    }
+}
+
+// swiftlint:enable file_length

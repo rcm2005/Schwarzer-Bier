@@ -16,68 +16,53 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import Foundation
 import AppKit
-import QuickLookThumbnailing
+import Foundation
+import os.log
+@preconcurrency import QuickLookThumbnailing
 import WhiskyKit
 
 class ProgramShortcut {
-    public static func createShortcut(_ program: Program, app: URL, name: String) async {
-        let contents = app.appending(path: "Contents")
-        let macos = contents.appending(path: "MacOS")
+    @MainActor
+    private static func generateThumbnail(for url: URL) async -> NSImage? {
+        let request = QLThumbnailGenerator.Request(
+            fileAt: url,
+            size: CGSize(width: 512, height: 512),
+            scale: 2.0,
+            representationTypes: .thumbnail
+        )
+        guard let thumbnail = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) else {
+            return nil
+        }
+        return thumbnail.nsImage
+    }
+
+    /// Creates a shortcut `.app` bundle with icon extraction and Finder reveal.
+    ///
+    /// Uses ``ShortcutCreator`` from WhiskyKit for the core bundle creation,
+    /// then adds icon extraction (QuickLook) and Finder integration (AppKit)
+    /// which are only available in the app target.
+    @MainActor
+    static func createShortcut(_ program: Program, app: URL, name: String) async {
         do {
-            try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
+            // Core bundle creation via shared WhiskyKit logic
+            let launchScript = program.generateTerminalCommand()
+            try ShortcutCreator.createShortcutBundle(at: app, launchScript: launchScript, name: name)
 
-            // First create shell script
-            let script = """
-            #!/bin/bash
-            \(program.generateTerminalCommand())
-            """
-            let scriptUrl = macos.appending(path: "launch")
-            try script.write(to: scriptUrl,
-                             atomically: false,
-                             encoding: .utf8)
+            // App-specific: extract icon from PE file and set on the .app bundle
+            let programUrl = program.url
+            if let image = await generateThumbnail(for: programUrl) {
+                NSWorkspace.shared.setIcon(
+                    image,
+                    forFile: app.path(percentEncoded: false),
+                    options: NSWorkspace.IconCreationOptions()
+                )
+            }
 
-            // Make shell script runable
-            try FileManager.default.setAttributes([.posixPermissions: 0o777],
-                                                  ofItemAtPath: scriptUrl.path(percentEncoded: false))
-
-            // Create Info.plist (set category for Game mode)
-            let info = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-            <plist version="1.0">
-            <dict>
-                <key>CFBundleExecutable</key>
-                <string>launch</string>
-                <key>CFBundleSupportedPlatforms</key>
-                <array>
-                    <string>MacOSX</string>
-                </array>
-                <key>LSMinimumSystemVersion</key>
-                <string>14.0</string>
-                <key>LSApplicationCategoryType</key>
-                <string>public.app-category.games</string>
-            </dict>
-            </plist>
-            """
-            try info.write(to: contents.appending(path: "Info")
-                                       .appendingPathExtension("plist"),
-                           atomically: false,
-                           encoding: .utf8)
-
-            // Set bundle icon
-            let request = QLThumbnailGenerator.Request(fileAt: program.url,
-                                                       size: CGSize(width: 512, height: 512),
-                                                       scale: 2.0,
-                                                       representationTypes: .thumbnail)
-            let thumbnail = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
-            NSWorkspace.shared.setIcon(thumbnail.nsImage,
-                                       forFile: app.path(percentEncoded: false),
-                                       options: NSWorkspace.IconCreationOptions())
+            // Reveal in Finder
             NSWorkspace.shared.activateFileViewerSelecting([app])
         } catch {
-            print(error)
+            Logger.wineKit.error("Failed to create program shortcut: \(error.localizedDescription)")
         }
     }
 }

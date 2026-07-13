@@ -23,97 +23,101 @@ struct WelcomeView: View {
     @State var rosettaInstalled: Bool?
     @State var whiskyWineInstalled: Bool?
     @State var shouldCheckInstallStatus: Bool = false
+    @AppStorage(Telemetry.consentDefaultsKey) private var telemetryConsentRaw: String = Telemetry.ConsentState
+        .undecided.rawValue
     @Binding var path: [SetupStage]
     @Binding var showSetup: Bool
     var firstTime: Bool
 
+    /// Opt-in checkbox state; writing records the explicit choice.
+    private var telemetryOptIn: Binding<Bool> {
+        Binding(
+            get: { telemetryConsentRaw == Telemetry.ConsentState.granted.rawValue },
+            set: { Telemetry.setConsent(granted: $0) }
+        )
+    }
+
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
+        VStack {
             VStack {
-                VStack {
-                    if firstTime {
-                        Text("setup.welcome")
-                            .font(.schwarzerTitle())
-                            .schwarzerGradientText()
-                        Text("setup.welcome.subtitle")
-                            .font(.schwarzerBody())
-                            .foregroundColor(SchwarzerTheme.textSecondary)
-                    } else {
-                        Text("setup.title")
-                            .font(.schwarzerTitle())
-                            .schwarzerGradientText()
-                        Text("setup.subtitle")
-                            .font(.schwarzerBody())
-                            .foregroundColor(SchwarzerTheme.textSecondary)
-                    }
+                if firstTime {
+                    Text("setup.welcome")
+                        .font(.title)
+                        .fontWeight(.bold)
+                    Text("setup.welcome.subtitle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("setup.title")
+                        .font(.title)
+                        .fontWeight(.bold)
+                    Text("setup.subtitle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal)
-                Spacer()
-                Form {
-                    InstallStatusView(isInstalled: $rosettaInstalled,
-                                      shouldCheckInstallStatus: $shouldCheckInstallStatus,
-                                      name: "Rosetta")
-                        .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-                    InstallStatusView(isInstalled: $whiskyWineInstalled,
-                                      shouldCheckInstallStatus: $shouldCheckInstallStatus,
-                                      showUninstall: true,
-                                      name: "WhiskyWine")
-                        .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-                }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-                .scrollDisabled(true)
-                .onAppear {
-                    checkInstallStatus()
-                }
-                .onChange(of: shouldCheckInstallStatus) {
-                    checkInstallStatus()
-                }
-                Spacer()
-                HStack {
-                    if let rosettaInstalled = rosettaInstalled,
-                       let whiskyWineInstalled = whiskyWineInstalled {
-                        if !rosettaInstalled || !whiskyWineInstalled {
-                            Button("setup.quit") {
-                                exit(0)
-                            }
-                            .buttonStyle(.plain)
-                            .font(.schwarzerMono(12))
-                            .foregroundColor(SchwarzerTheme.textSecondary)
-                            .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal)
+            Spacer()
+            Form {
+                InstallStatusView(
+                    isInstalled: $rosettaInstalled,
+                    shouldCheckInstallStatus: $shouldCheckInstallStatus,
+                    name: "Rosetta"
+                )
+                InstallStatusView(
+                    isInstalled: $whiskyWineInstalled,
+                    shouldCheckInstallStatus: $shouldCheckInstallStatus,
+                    showUninstall: true,
+                    name: "WhiskyWine"
+                )
+            }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .onAppear {
+                checkInstallStatus()
+            }
+            .onChange(of: shouldCheckInstallStatus) {
+                checkInstallStatus()
+            }
+            Spacer()
+            // Shown unconditionally on the welcome screen, which is reached on a
+            // genuine first run: SetupView only skips this screen once telemetry
+            // consent is decided, so a first-run user always sees this opt-in.
+            Toggle(isOn: telemetryOptIn) {
+                Text("setup.telemetry.consent")
+                    .font(.caption)
+            }
+            .toggleStyle(.checkbox)
+            .help("setup.telemetry.consent.help")
+            .padding(.bottom, 4)
+            HStack {
+                if let rosettaInstalled,
+                   let whiskyWineInstalled {
+                    if !rosettaInstalled || !whiskyWineInstalled {
+                        Button("setup.quit") {
+                            exit(0)
                         }
-                        Spacer()
-                        Button(rosettaInstalled && whiskyWineInstalled ? "setup.done" : "setup.next") {
-                            if !rosettaInstalled {
-                                path.append(.rosetta)
-                                return
-                            }
-
-                            if !whiskyWineInstalled {
-                                path.append(.whiskyWineDownload)
-                                return
-                            }
-
-                            showSetup = false
-                        }
-                        .buttonStyle(.plain)
-                        .font(.schwarzerMono(12))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
-                        .background(SchwarzerTheme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .keyboardShortcut(.defaultAction)
+                        .keyboardShortcut(.cancelAction)
                     }
+                    Spacer()
+                    Button(rosettaInstalled && whiskyWineInstalled ? "setup.done" : "setup.next") {
+                        if !rosettaInstalled {
+                            path.append(.rosetta)
+                            return
+                        }
+
+                        if !whiskyWineInstalled {
+                            path.append(.whiskyWineDownload)
+                            return
+                        }
+
+                        showSetup = false
+                    }
+                    .keyboardShortcut(.defaultAction)
                 }
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
-        .frame(width: 400, height: 200)
+        .frame(width: 400, height: 230)
     }
 
     func checkInstallStatus() {
@@ -127,33 +131,27 @@ struct InstallStatusView: View {
     @Binding var shouldCheckInstallStatus: Bool
     @State var showUninstall: Bool = false
     @State var name: String
-    @State var text: String = String(localized: "setup.install.checking")
+    @State var text: String = .init(localized: "setup.install.checking")
 
     var body: some View {
         HStack {
             Group {
                 if let installed = isInstalled {
                     Circle()
-                        .foregroundColor(installed ? SchwarzerTheme.success : SchwarzerTheme.danger)
+                        .foregroundColor(installed ? .green : .red)
                 } else {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(SchwarzerTheme.accent)
                 }
             }
             .frame(width: 10)
-            Text(String.init(format: text, name))
-                .font(.schwarzerMono(12))
-                .foregroundColor(SchwarzerTheme.textPrimary)
+            Text(String(format: text, name))
             Spacer()
             if let installed = isInstalled {
-                if installed && showUninstall {
+                if installed, showUninstall {
                     Button("setup.uninstall") {
                         uninstall()
                     }
-                    .buttonStyle(.plain)
-                    .font(.schwarzerMono(12))
-                    .foregroundColor(SchwarzerTheme.accent)
                 }
             }
         }
@@ -172,9 +170,31 @@ struct InstallStatusView: View {
 
     func uninstall() {
         if name == "WhiskyWine" {
-            WhiskyWineInstaller.uninstall()
+            uninstallWhiskyWineWithOptionalBottles()
         }
 
         shouldCheckInstallStatus.toggle()
+    }
+
+    /// Asks the user whether to also delete bottles + tracking metadata, then
+    /// performs the requested level of cleanup. Whisky-Wine-only is the
+    /// default; "Remove everything" is a destructive escape hatch.
+    private func uninstallWhiskyWineWithOptionalBottles() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "setup.uninstall.confirm.title")
+        alert.informativeText = String(localized: "setup.uninstall.confirm.body")
+        alert.addButton(withTitle: String(localized: "setup.uninstall.confirm.runtimeOnly"))
+        alert.addButton(withTitle: String(localized: "setup.uninstall.confirm.everything"))
+        alert.addButton(withTitle: String(localized: "setup.uninstall.confirm.cancel"))
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            WhiskyWineInstaller.uninstall()
+        case .alertSecondButtonReturn:
+            WhiskyWineInstaller.uninstallAll()
+        default:
+            break
+        }
     }
 }

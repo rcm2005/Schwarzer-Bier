@@ -17,50 +17,64 @@
 //
 
 import SwiftUI
-import WhiskyKit
 import UniformTypeIdentifiers
+import WhiskyKit
 
 struct BottleListEntry: View {
     let bottle: Bottle
     @Binding var selected: URL?
     @Binding var refresh: Bool
+    @Binding var toast: ToastData?
 
     @State private var showBottleRename: Bool = false
+    @State private var showBottleDuplicate: Bool = false
     @State private var name: String = ""
+    @State private var runningCount: Int = 0
+    @State private var hasOrphanProcesses: Bool = false
+    @State private var probeTask: Task<Void, Never>?
+    @State private var duplicationPhase: DuplicationPhase?
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wineglass.fill")
-                .font(.system(size: 16))
-                .foregroundColor(SchwarzerTheme.accent)
-
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
                 Text(name)
-                    .font(.schwarzerMono(13))
-                    .foregroundColor(SchwarzerTheme.textPrimary)
-                    .lineLimit(1)
-
-                Text(bottle.settings.windowsVersion.pretty())
-                    .font(.schwarzerLabel(9))
-                    .foregroundColor(SchwarzerTheme.textMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(SchwarzerTheme.accent.opacity(0.1))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 3)
-                            .stroke(SchwarzerTheme.accent.opacity(0.2), lineWidth: 0.5)
-                    )
+                Spacer()
+                if runningCount > 0 {
+                    Text("\(runningCount)")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.blue.opacity(0.15))
+                        .clipShape(Capsule())
+                        .foregroundStyle(.blue)
+                } else if hasOrphanProcesses {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .help(String(localized: "bottle.orphan.tooltip"))
+                }
             }
-
-            Spacer()
+            if let phase = duplicationPhase {
+                duplicationProgressRow(phase: phase)
+            }
         }
-        .padding(.vertical, 4)
         .opacity(bottle.isAvailable ? 1.0 : 0.5)
+        .onAppear {
+            Task { await probeRunningState() }
+            probeTask = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(60))
+                    guard !Task.isCancelled else { break }
+                    await probeRunningState()
+                }
+            }
+        }
+        .onDisappear {
+            probeTask?.cancel()
+        }
         .onChange(of: refresh, initial: true) {
             name = bottle.settings.name
+            Task { await probeRunningState() }
         }
         .sheet(isPresented: $showBottleRename) {
             RenameView("rename.bottle.title", name: name) { newName in
@@ -68,15 +82,59 @@ struct BottleListEntry: View {
                 bottle.rename(newName: newName)
             }
         }
+        .sheet(isPresented: $showBottleDuplicate) {
+            RenameView(
+                "duplicate.bottle.title",
+                name: nextDuplicateName(
+                    baseName: name,
+                    existingNames: BottleVM.shared.bottles.map(\.settings.name)
+                )
+            ) { newName in
+                Task {
+                    do {
+                        let newURL = try await bottle.duplicate(newName: newName) { phase in
+                            Task { @MainActor in duplicationPhase = phase }
+                        }
+                        await MainActor.run {
+                            duplicationPhase = nil
+                            selected = newURL
+                            withAnimation {
+                                toast = ToastData(
+                                    message: String(
+                                        format: String(localized: "status.duplicateSuccess %@"),
+                                        newName
+                                    ),
+                                    style: .success
+                                )
+                            }
+                        }
+                    } catch {
+                        await MainActor.run {
+                            duplicationPhase = nil
+                            withAnimation {
+                                toast = ToastData(
+                                    message: String(
+                                        format: String(localized: "status.duplicateFailed %@"),
+                                        error.localizedDescription
+                                    ),
+                                    style: .error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         .contextMenu {
             Button("button.rename", systemImage: "pencil.line") {
                 showBottleRename.toggle()
             }
-            .disabled(!bottle.isAvailable)
+            .disabled(!bottle.isAvailable || bottle.inFlight)
             .labelStyle(.titleAndIcon)
             Button("button.removeAlert", systemImage: "trash") {
                 showRemoveAlert(bottle: bottle)
             }
+            .disabled(bottle.inFlight)
             .labelStyle(.titleAndIcon)
             Divider()
             Button("button.moveBottle", systemImage: "shippingbox.and.arrow.backward") {
@@ -97,7 +155,12 @@ struct BottleListEntry: View {
                     }
                 }
             }
-            .disabled(!bottle.isAvailable)
+            .disabled(!bottle.isAvailable || bottle.inFlight)
+            .labelStyle(.titleAndIcon)
+            Button("button.duplicateBottle", systemImage: "doc.on.doc") {
+                showBottleDuplicate.toggle()
+            }
+            .disabled(!bottle.isAvailable || bottle.inFlight)
             .labelStyle(.titleAndIcon)
             Button("button.exportBottle", systemImage: "arrowshape.turn.up.right") {
                 let panel = NSSavePanel()
@@ -109,14 +172,39 @@ struct BottleListEntry: View {
                 panel.begin { result in
                     if result == .OK {
                         if let url = panel.url {
-                            Task.detached(priority: .background) {
-                                bottle.exportAsArchive(destination: url)
+                            Task {
+                                do {
+                                    try await bottle.exportAsArchive(destination: url)
+                                    await MainActor.run {
+                                        withAnimation {
+                                            toast = ToastData(
+                                                message: String(
+                                                    format: String(localized: "status.exportSuccess %@"),
+                                                    bottle.settings.name
+                                                ),
+                                                style: .success
+                                            )
+                                        }
+                                    }
+                                } catch {
+                                    await MainActor.run {
+                                        withAnimation {
+                                            toast = ToastData(
+                                                message: String(
+                                                    format: String(localized: "status.exportFailed %@"),
+                                                    error.localizedDescription
+                                                ),
+                                                style: .error
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            .disabled(!bottle.isAvailable)
+            .disabled(!bottle.isAvailable || bottle.inFlight)
             .labelStyle(.titleAndIcon)
             Divider()
             Button("button.showInFinder", systemImage: "folder") {
@@ -127,12 +215,74 @@ struct BottleListEntry: View {
         }
     }
 
+    @MainActor
+    private func probeRunningState() async {
+        let trackedCount = ProcessRegistry.shared.getProcessCount(for: bottle)
+        runningCount = trackedCount
+
+        if trackedCount == 0 {
+            let active = await Wine.isWineserverRunning(for: bottle)
+            hasOrphanProcesses = active
+        } else {
+            hasOrphanProcesses = false
+        }
+    }
+}
+
+// MARK: - Duplication Progress & Remove Alert
+
+extension BottleListEntry {
+    func duplicationProgressRow(phase: DuplicationPhase) -> some View {
+        HStack(spacing: 4) {
+            switch phase {
+            case .calculatingSize:
+                ProgressView()
+                    .controlSize(.mini)
+                Text("status.duplicating.calculatingSize")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            case let .copying(bytesCopied, totalBytes):
+                if totalBytes > 0, bytesCopied > 0 {
+                    ProgressView(
+                        value: Double(bytesCopied),
+                        total: Double(totalBytes)
+                    )
+                    .controlSize(.mini)
+                    .frame(maxWidth: 60)
+                } else {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+                Text("status.duplicating.copying")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            case .updatingMetadata:
+                ProgressView()
+                    .controlSize(.mini)
+                Text("status.duplicating.updatingMetadata")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            case .finalizing:
+                ProgressView()
+                    .controlSize(.mini)
+                Text("status.duplicating.finalizing")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     func showRemoveAlert(bottle: Bottle) {
-        let checkbox = NSButton(checkboxWithTitle: String(localized: "button.removeAlert.checkbox"),
-                                target: self, action: nil)
+        let checkbox = NSButton(
+            checkboxWithTitle: String(localized: "button.removeAlert.checkbox"),
+            target: self,
+            action: nil
+        )
         let alert = NSAlert()
-        alert.messageText = String(format: String(localized: "button.removeAlert.msg"),
-                                   bottle.settings.name)
+        alert.messageText = String(
+            format: String(localized: "button.removeAlert.msg"),
+            bottle.settings.name
+        )
         alert.informativeText = String(localized: "button.removeAlert.info")
         alert.alertStyle = .warning
         let delete = alert.addButton(withTitle: String(localized: "button.removeAlert.delete"))
@@ -150,8 +300,17 @@ struct BottleListEntry: View {
                     selected = nil
                 }
 
-                bottle.remove(delete: checkbox.state == .on)
+                await bottle.remove(delete: checkbox.state == .on)
             }
         }
     }
+}
+
+#Preview {
+    BottleListEntry(
+        bottle: Bottle(bottleUrl: URL(filePath: "")),
+        selected: .constant(nil),
+        refresh: .constant(false),
+        toast: .constant(nil)
+    )
 }

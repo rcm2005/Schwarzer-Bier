@@ -17,6 +17,7 @@
 //
 
 import SwiftUI
+import WhiskyKit
 
 enum SetupStage {
     case rosetta
@@ -26,34 +27,51 @@ enum SetupStage {
 
 struct SetupView: View {
     @State private var path: [SetupStage] = []
-    @State var tarLocation: URL = URL(fileURLWithPath: "")
+    @State var tarLocation: URL = .init(fileURLWithPath: "")
+    @State private var whiskyWineDiagnostics = WhiskyWineSetupDiagnostics()
     @Binding var showSetup: Bool
     var firstTime: Bool = true
 
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-
-            VStack {
-                NavigationStack(path: $path) {
-                    WelcomeView(path: $path, showSetup: $showSetup, firstTime: firstTime)
-                        .navigationBarBackButtonHidden(true)
-                        .navigationDestination(for: SetupStage.self) { stage in
-                            switch stage {
-                            case .rosetta:
-                                RosettaView(path: $path, showSetup: $showSetup)
-                            case .whiskyWineDownload:
-                                WhiskyWineDownloadView(tarLocation: $tarLocation, path: $path)
-                            case .whiskyWineInstall:
-                                WhiskyWineInstallView(tarLocation: $tarLocation, path: $path, showSetup: $showSetup)
-                            }
+        VStack {
+            NavigationStack(path: $path) {
+                WelcomeView(path: $path, showSetup: $showSetup, firstTime: firstTime)
+                    .navigationBarBackButtonHidden(true)
+                    .navigationDestination(for: SetupStage.self) { stage in
+                        switch stage {
+                        case .rosetta:
+                            RosettaView(path: $path, showSetup: $showSetup)
+                        case .whiskyWineDownload:
+                            WhiskyWineDownloadView(
+                                tarLocation: $tarLocation,
+                                path: $path,
+                                showSetup: $showSetup,
+                                diagnostics: $whiskyWineDiagnostics
+                            )
+                        case .whiskyWineInstall:
+                            WhiskyWineInstallView(
+                                tarLocation: $tarLocation,
+                                path: $path,
+                                showSetup: $showSetup,
+                                diagnostics: $whiskyWineDiagnostics
+                            )
                         }
-                }
+                    }
             }
-            .padding()
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
+        .padding()
         .interactiveDismissDisabled()
+        .onAppear {
+            // Skip the welcome screen and go straight to the download stage only
+            // once telemetry consent is already decided. WelcomeView is the sole
+            // screen carrying the consent toggle, so on a genuine first run (consent
+            // still undecided) we must show it even when the runtime is missing —
+            // otherwise the opt-in would be unreachable. The only call site
+            // (ContentView) always passes `firstTime: false`, so the consent check,
+            // not `firstTime`, is what keeps the welcome screen reachable.
+            if !firstTime, Telemetry.consent != .undecided, !WhiskyWineInstaller.isWhiskyWineInstalled() {
+                path = [.whiskyWineDownload]
+            }
+        }
     }
 }

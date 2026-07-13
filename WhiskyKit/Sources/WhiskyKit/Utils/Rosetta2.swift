@@ -22,37 +22,23 @@ import os.log
 public class Rosetta2 {
     private static let rosetta2RuntimeBin = "/Library/Apple/usr/libexec/oah/libRosettaRuntime"
 
-    public static let isRosettaInstalled: Bool = {
-        return FileManager.default.fileExists(atPath: rosetta2RuntimeBin)
-    }()
+    public static let isRosettaInstalled: Bool = FileManager.default.fileExists(atPath: rosetta2RuntimeBin)
 
     public static func installRosetta() async throws -> Bool {
         let process = Process()
         let fileHandle = try Wine.makeFileHandle()
 
-        process.launchPath = "/usr/sbin/softwareupdate"
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/softwareupdate")
         process.arguments = ["--install-rosetta", "--agree-to-license"]
-        process.standardOutput = fileHandle
-        process.standardError = fileHandle
-        fileHandle.writeApplicaitonInfo()
-        fileHandle.writeInfo(for: process)
+        fileHandle.writeApplicationInfo()
 
-        return try await withCheckedThrowingContinuation { continuation in
-            process.terminationHandler = { (process: Process) in
-                do {
-                    try fileHandle.close()
-                    continuation.resume(returning: process.terminationStatus == 0)
-                } catch {
-                    Logger.wineKit.error("Error while closing file handle: \(error)")
-                    continuation.resume(throwing: error)
-                }
-            }
-
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: error)
+        let stream = try process.runStream(name: "Install Rosetta 2", fileHandle: fileHandle)
+        var status: Int32 = 1
+        for await output in stream {
+            if case let .terminated(code) = output {
+                status = code
             }
         }
+        return status == 0
     }
 }

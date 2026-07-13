@@ -1,6 +1,6 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 //
-//  PortableExecutable.swift
+//  Package.swift
 //  WhiskyKit
 //
 //  This file is part of Whisky.
@@ -22,7 +22,7 @@ import PackageDescription
 let package = Package(
     name: "WhiskyKit",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v15)
     ],
     products: [
         .library(
@@ -31,13 +31,23 @@ let package = Package(
         )
     ],
     dependencies: [
-      .package(url: "git@github.com:SwiftPackageIndex/SemanticVersion.git", from: "0.3.0")
+        .package(url: "https://github.com/SwiftPackageIndex/SemanticVersion.git", from: "0.4.0"),
+        .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.4.3")
     ],
     targets: [
         .target(
             name: "WhiskyKit",
-            dependencies: ["SemanticVersion"]
+            dependencies: ["SemanticVersion"],
+            resources: [
+                .process("Diagnostics/Resources/"),
+                .process("GameDatabase/Resources/"),
+                .process("Troubleshooting/Resources/")
+            ]
+        ),
+        .testTarget(
+            name: "WhiskyKitTests",
+            dependencies: ["WhiskyKit"]
         )
     ],
-    swiftLanguageVersions: [.version("6")]
+    swiftLanguageModes: [.v6]
 )

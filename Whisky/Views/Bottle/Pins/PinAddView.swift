@@ -24,30 +24,23 @@ struct PinAddView: View {
     @State private var showingSheet = false
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack {
             Button {
                 showingSheet = true
             } label: {
                 Image(systemName: "plus.circle")
                     .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .foregroundColor(SchwarzerTheme.accent.opacity(0.6))
+                    .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .frame(width: 36, height: 36)
-
-            Spacer(minLength: 0)
-
+            .frame(width: 45, height: 45)
+            Spacer()
             Text("pin.help")
-                .font(.schwarzerMono(11))
-                .foregroundColor(SchwarzerTheme.textSecondary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2, reservesSpace: true)
         }
-        .frame(width: 105, height: 105)
+        .frame(width: 90, height: 90)
         .padding(10)
-        .schwarzerCard()
-        .schwarzerAccentBar()
         .sheet(isPresented: $showingSheet) {
             PinCreationView(bottle: bottle)
         }

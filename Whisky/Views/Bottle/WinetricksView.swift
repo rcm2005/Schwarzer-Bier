@@ -23,75 +23,87 @@ struct WinetricksView: View {
     var bottle: Bottle
     @State private var winetricks: [WinetricksCategory]?
     @State private var selectedTrick: UUID?
+    @State private var installedVerbs: Set<String> = []
+    @State private var isLoadingInstalledVerbs = true
+    @State private var verbFilter: VerbFilter = .all
+    @State private var searchText: String = ""
     @Environment(\.dismiss) var dismiss
 
+    private enum VerbFilter: String, CaseIterable {
+        case all
+        case installed
+    }
+
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
+        VStack {
             VStack {
-                VStack {
-                    Text("winetricks.title")
-                        .font(.schwarzerTitle())
-                        .schwarzerGradientText()
-                }
-                .padding(.bottom)
+                Text("winetricks.title")
+                    .font(.title)
+            }
+            .padding(.bottom)
 
-                // Tabbed view
-                if let winetricks = winetricks {
-                    TabView {
-                        ForEach(winetricks, id: \.category) { category in
-                            Table(category.verbs, selection: $selectedTrick) {
-                                TableColumn("winetricks.table.name", value: \.name)
-                                TableColumn("winetricks.table.description", value: \.description)
-                            }
-                            .scrollContentBackground(.hidden)
+            if let winetricks {
+                filterPicker
+                    .padding(.horizontal)
+                    .padding(.bottom, 4)
+
+                TabView {
+                    ForEach(winetricks, id: \.category) { category in
+                        verbTable(for: category)
                             .tabItem {
                                 let key = "winetricks.category.\(category.category.rawValue)"
                                 Text(NSLocalizedString(key, comment: ""))
                             }
-                        }
                     }
-                    .tint(SchwarzerTheme.accent)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("create.cancel") {
-                                dismiss()
-                            }
-                        }
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("button.run") {
-                                guard let selectedTrick = selectedTrick else {
-                                    return
-                                }
-
-                                let trick = winetricks.flatMap { $0.verbs }.first(where: { $0.id == selectedTrick })
-                                if let trickName = trick?.name {
-                                    Task.detached {
-                                        await Winetricks.runCommand(command: trickName, bottle: bottle)
-                                    }
-                                }
-                                dismiss()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(SchwarzerTheme.accent)
-                        }
-                    }
-                } else {
-                    Spacer()
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .controlSize(.large)
-                        .tint(SchwarzerTheme.accent)
-                    Spacer()
                 }
+                .overlay {
+                    if verbFilter == .installed, isLoadingInstalledVerbs {
+                        VStack {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("winetricks.loading.installed")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("create.cancel") {
+                            dismiss()
+                        }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("button.run") {
+                            guard let selectedTrick else {
+                                return
+                            }
+
+                            let trick = winetricks.flatMap(\.verbs)
+                                .first(where: { $0.id == selectedTrick })
+                            if let trickName = trick?.name {
+                                Task.detached {
+                                    await Winetricks.runCommand(
+                                        command: trickName,
+                                        bottle: bottle
+                                    )
+                                }
+                            }
+                            dismiss()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            } else {
+                Spacer()
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .controlSize(.large)
+                Spacer()
             }
-            .padding()
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
-        .frame(minWidth: ViewWidth.large, minHeight: 400)
+        .padding()
+        .searchable(text: $searchText, placement: .toolbar, prompt: "winetricks.search.prompt")
         .onAppear {
             Task.detached {
                 let tricks = await Winetricks.parseVerbs()
@@ -100,6 +112,80 @@ struct WinetricksView: View {
                     winetricks = tricks
                 }
             }
+
+            Task.detached {
+                let result = await Winetricks.loadInstalledVerbs(for: bottle)
+                await MainActor.run {
+                    installedVerbs = result.verbs
+                    isLoadingInstalledVerbs = false
+                }
+
+                // If loaded from cache, do a background refresh
+                if result.fromCache {
+                    if let fresh = await Winetricks.listInstalledVerbs(for: bottle) {
+                        await MainActor.run {
+                            installedVerbs = fresh
+                        }
+                        let bottleURL = await MainActor.run { bottle.url }
+                        var cache = WinetricksVerbCache(
+                            installedVerbs: fresh,
+                            lastChecked: Date()
+                        )
+                        let logInfo = WinetricksVerbCache.winetricksLogInfo(for: bottleURL)
+                        cache.logFileSize = logInfo.size
+                        cache.logFileModDate = logInfo.modDate
+                        try? WinetricksVerbCache.save(cache, to: bottleURL)
+                    }
+                }
+            }
+        }
+        .frame(minWidth: ViewWidth.large, minHeight: 400)
+    }
+
+    // MARK: - Subviews
+
+    private var filterPicker: some View {
+        Picker("winetricks.filter", selection: $verbFilter) {
+            Text("winetricks.filter.all")
+                .tag(VerbFilter.all)
+            if installedVerbs.isEmpty {
+                Text("winetricks.filter.installed")
+                    .tag(VerbFilter.installed)
+            } else {
+                Text("winetricks.filter.installedCount \(installedVerbs.count)")
+                    .tag(VerbFilter.installed)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private func filteredVerbs(for category: WinetricksCategory) -> [WinetricksVerb] {
+        let base: [WinetricksVerb] = switch verbFilter {
+        case .all:
+            category.verbs
+        case .installed:
+            category.verbs.filter { installedVerbs.contains($0.name) }
+        }
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return base }
+        return base.filter {
+            $0.name.localizedCaseInsensitiveContains(trimmed)
+                || $0.description.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
+
+    private func verbTable(for category: WinetricksCategory) -> some View {
+        let verbs = filteredVerbs(for: category)
+        return Table(verbs, selection: $selectedTrick) {
+            TableColumn("winetricks.table.installed") { verb in
+                if installedVerbs.contains(verb.name) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
+            }
+            .width(30)
+            TableColumn("winetricks.table.name", value: \.name)
+            TableColumn("winetricks.table.description", value: \.description)
         }
     }
 }

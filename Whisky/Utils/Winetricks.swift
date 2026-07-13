@@ -16,9 +16,12 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import Foundation
 import AppKit
+import Foundation
+import os
 import WhiskyKit
+
+private let logger = Logger(subsystem: Bundle.whiskyBundleIdentifier, category: "Winetricks")
 
 enum WinetricksCategories: String {
     case apps
@@ -45,9 +48,40 @@ class Winetricks {
     static let winetricksURL: URL = WhiskyWineInstaller.libraryFolder
         .appending(path: "winetricks")
 
+    @MainActor
     static func runCommand(command: String, bottle: Bottle) async {
+        await runCommandInternal(command: command, bottle: bottle, isRetryAfterRepair: false)
+    }
+
+    @MainActor
+    private static func runCommandInternal(command: String, bottle: Bottle, isRetryAfterRepair: Bool) async {
+        // Pre-flight validation: check that the Wine prefix has required user directories
+        let validationResult = WinePrefixValidation.validatePrefix(for: bottle)
+
+        if !validationResult.isValid {
+            logger.warning("Prefix validation failed before running winetricks '\(command)'")
+            // Don't offer repair again if this is already a retry after repair
+            if isRetryAfterRepair {
+                logger.error("Validation still failing after repair attempt")
+                let alert = NSAlert()
+                alert.messageText = String(localized: "winetricks.error.repairFailed")
+                alert.informativeText = String(localized: "winetricks.error.repairFailedInfo")
+                alert.alertStyle = .critical
+                alert.addButton(withTitle: String(localized: "button.ok"))
+                alert.runModal()
+                return
+            }
+            await showPrefixErrorAlert(
+                validationResult: validationResult,
+                bottle: bottle,
+                command: command
+            )
+            return
+        }
+
         guard let resourcesURL = Bundle.main.url(forResource: "cabextract", withExtension: nil)?
-            .deletingLastPathComponent() else { return }
+            .deletingLastPathComponent()
+        else { return }
         // swiftlint:disable:next line_length
         let winetricksCmd = #"PATH=\"\#(WhiskyWineInstaller.binFolder.path):\#(resourcesURL.path(percentEncoded: false)):$PATH\" WINE=wine64 WINEPREFIX=\"\#(bottle.url.path)\" \"\#(winetricksURL.path(percentEncoded: false))\" \#(command)"#
 
@@ -62,8 +96,8 @@ class Winetricks {
         if let appleScript = NSAppleScript(source: script) {
             appleScript.executeAndReturnError(&error)
 
-            if let error = error {
-                print(error)
+            if let error {
+                logger.error("AppleScript error: \(error)")
                 if let description = error["NSAppleScriptErrorMessage"] as? String {
                     await MainActor.run {
                         let alert = NSAlert()
@@ -77,6 +111,73 @@ class Winetricks {
                     }
                 }
             }
+        }
+    }
+
+    @MainActor
+    private static func showPrefixErrorAlert(
+        validationResult: WinePrefixValidation.ValidationResult,
+        bottle: Bottle,
+        command: String
+    ) async {
+        guard let diagnostics = validationResult.diagnostics else { return }
+
+        let errorMessage: String
+        switch validationResult {
+        case .valid:
+            return
+        case .missingUserProfile:
+            errorMessage = String(localized: "winetricks.error.missingUserProfile")
+        case .missingAppData:
+            errorMessage = String(localized: "winetricks.error.missingAppData")
+        case .corruptedPrefix:
+            errorMessage = String(localized: "winetricks.error.corruptedPrefix")
+        }
+
+        let alert = NSAlert()
+        alert.messageText = String(localized: "winetricks.error.prefixTitle")
+        alert.informativeText = errorMessage
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: String(localized: "winetricks.error.repairPrefix"))
+        alert.addButton(withTitle: String(localized: "winetricks.error.copyDiagnostics"))
+        alert.addButton(withTitle: String(localized: "button.cancel"))
+
+        let response = alert.runModal()
+
+        switch response {
+        case .alertFirstButtonReturn:
+            // Repair prefix
+            await repairPrefixAndRetry(bottle: bottle, command: command)
+        case .alertSecondButtonReturn:
+            // Copy diagnostics
+            let report = diagnostics.reportString(error: errorMessage)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(report, forType: .string)
+        default:
+            break
+        }
+    }
+
+    @MainActor
+    private static func repairPrefixAndRetry(bottle: Bottle, command: String) async {
+        defer {
+            bottle.clearWineUsernameCache()
+        }
+        do {
+            logger.info("Attempting to repair Wine prefix for bottle '\(bottle.settings.name)'")
+            try await Wine.repairPrefix(bottle: bottle)
+            logger.info("Prefix repair completed, retrying winetricks command")
+            // Retry the original command - validation will be done by runCommandInternal
+            // and will show an error if still invalid (without offering repair again)
+            await runCommandInternal(command: command, bottle: bottle, isRetryAfterRepair: true)
+        } catch {
+            logger.error("Failed to repair prefix: \(error.localizedDescription)")
+            let alert = NSAlert()
+            alert.messageText = String(localized: "winetricks.error.repairFailed")
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .critical
+            alert.addButton(withTitle: String(localized: "button.ok"))
+            alert.runModal()
         }
     }
 
@@ -101,7 +202,7 @@ class Winetricks {
             // Categories are label as "===== <name> ====="
             if line.starts(with: "=====") {
                 // If we have a current category, add it to the list
-                if let currentCategory = currentCategory {
+                if let currentCategory {
                     categories.append(currentCategory)
                 }
 
@@ -109,8 +210,10 @@ class Winetricks {
                 // Capitalize the first letter of the category name
                 let categoryName = line.replacingOccurrences(of: "=====", with: "").trimmingCharacters(in: .whitespaces)
                 if let cateogry = WinetricksCategories(rawValue: categoryName) {
-                    currentCategory = WinetricksCategory(category: cateogry,
-                                                         verbs: [])
+                    currentCategory = WinetricksCategory(
+                        category: cateogry,
+                        verbs: []
+                    )
                 } else {
                     currentCategory = nil
                 }
@@ -129,7 +232,7 @@ class Winetricks {
         }
 
         // Add the last category
-        if let currentCategory = currentCategory {
+        if let currentCategory {
             categories.append(currentCategory)
         }
 

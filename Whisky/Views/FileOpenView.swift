@@ -16,36 +16,33 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import os.log
 import SwiftUI
 import WhiskyKit
+
+private let logger = Logger(subsystem: Bundle.whiskyBundleIdentifier, category: "FileOpenView")
 
 struct FileOpenView: View {
     var fileURL: URL
     var currentBottle: URL?
     var bottles: [Bottle]
+    @Binding var toast: ToastData?
 
-    @State private var selection: URL = URL(filePath: "")
+    @State private var selection: URL = .init(filePath: "")
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                SchwarzerTheme.background.ignoresSafeArea()
-                SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-                Form {
-                    Picker("run.bottle", selection: $selection) {
-                        ForEach(bottles, id: \.self) {
-                            Text($0.settings.name)
-                                .tag($0.url)
-                        }
+            Form {
+                Picker("run.bottle", selection: $selection) {
+                    ForEach(bottles, id: \.self) {
+                        Text($0.settings.name)
+                            .tag($0.url)
                     }
-                    .tint(SchwarzerTheme.accent)
                 }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
             }
             .frame(maxHeight: .infinity)
+            .formStyle(.grouped)
             .navigationTitle(String(format: String(localized: "run.title"), fileURL.lastPathComponent))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -62,8 +59,6 @@ struct FileOpenView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: ViewWidth.small)
         .onAppear {
@@ -88,16 +83,47 @@ struct FileOpenView: View {
         if let bottle = bottles.first(where: { $0.url == selection }) {
             Task.detached(priority: .userInitiated) {
                 do {
+                    // Auto-detect launcher and apply fixes if compatibility mode enabled
+                    // This completes synchronously on MainActor, ensuring settings are
+                    // persisted before Wine.runProgram() reads them
+                    await MainActor.run {
+                        LauncherDetection.detectAndApplyLauncherFixes(from: fileURL, for: bottle)
+                        Telemetry.capture(.firstProgramLaunchAttempted)
+                    }
+
                     if fileURL.pathExtension == "bat" {
-                        try await Wine.runBatchFile(url: fileURL,
-                                                    bottle: bottle)
+                        try await Wine.runBatchFile(
+                            url: fileURL,
+                            bottle: bottle
+                        )
                     } else {
                         try await Wine.runProgram(at: fileURL, bottle: bottle)
                     }
                 } catch {
-                    print(error)
+                    // Surface the failure on the presenting view's toast (the sheet
+                    // dismisses immediately, so a local toast wouldn't be seen) —
+                    // otherwise a launch error here, including DXMT's actionable
+                    // payloadMissing, vanishes silently.
+                    let errDesc = error.localizedDescription
+                    logger.error(
+                        "Failed to launch \(fileURL.lastPathComponent, privacy: .public): \(errDesc, privacy: .public)"
+                    )
+                    await MainActor.run {
+                        withAnimation {
+                            toast = ToastData(
+                                message: String(localized: "status.launchFailed \(errDesc)"),
+                                style: .error,
+                                autoDismiss: false
+                            )
+                        }
+                    }
                 }
             }
+            dismiss()
+        } else {
+            // onAppear seeds `selection` from `bottles`, so this should not
+            // happen — but never leave the sheet stuck open on a stale selection.
+            logger.error("Run requested but no bottle matched the selection")
             dismiss()
         }
     }

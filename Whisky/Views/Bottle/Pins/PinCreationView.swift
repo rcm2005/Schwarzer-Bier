@@ -32,38 +32,37 @@ struct PinCreationView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                SchwarzerTheme.background.ignoresSafeArea()
-                SchwarzerTheme.backgroundGradient.ignoresSafeArea()
+            Form {
+                TextField("pin.name", text: $newPinName)
 
-                Form {
-                    TextField("pin.name", text: $newPinName)
-                        .font(.schwarzerMono(12))
-
-                    ActionView(
-                        text: "pin.path",
-                        subtitle: pinPath,
-                        actionName: "create.browse"
-                    ) {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = true
-                        panel.allowedContentTypes = [UTType.exe,
-                                                     UTType(exportedAs: "com.microsoft.msi-installer"),
-                                                     UTType(exportedAs: "com.microsoft.bat")]
-                        panel.directoryURL = newPinURL ?? bottle.url.appending(path: "drive_c")
-                        panel.canChooseDirectories = false
-                        panel.allowsMultipleSelection = false
-                        panel.canCreateDirectories = false
-                        panel.begin { result in
-                            if result == .OK, let url = panel.urls.first {
-                                newPinURL = url
-                            }
+                ActionView(
+                    text: "pin.path",
+                    subtitle: pinPath,
+                    actionName: "create.browse"
+                ) {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = true
+                    panel.allowedContentTypes = [
+                        UTType.exe,
+                        UTType(exportedAs: "com.microsoft.msi-installer"),
+                        UTType(exportedAs: "com.microsoft.bat"),
+                        UTType(exportedAs: "com.microsoft.msix-package"),
+                        UTType(exportedAs: "com.microsoft.appx-package"),
+                        UTType(exportedAs: "com.microsoft.application-reference"),
+                        UTType(exportedAs: "com.microsoft.windows-internet-shortcut")
+                    ]
+                    panel.directoryURL = newPinURL ?? bottle.url.appending(path: "drive_c")
+                    panel.canChooseDirectories = false
+                    panel.allowsMultipleSelection = false
+                    panel.canCreateDirectories = false
+                    panel.begin { result in
+                        if result == .OK, let url = panel.urls.first {
+                            newPinURL = url
                         }
                     }
                 }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
             }
+            .formStyle(.grouped)
             .navigationTitle("pin.title")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -78,19 +77,17 @@ struct PinCreationView: View {
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(newPinName.isEmpty || newPinURL == nil)
-                    .alert("pin.error.title", isPresented: $isDuplicate) {
-                    } message: {
+                    .alert("pin.error.title", isPresented: $isDuplicate) {} message: {
                         Text("pin.error.duplicate.\(newPinURL?.lastPathComponent ?? "unknown")")
                     }
                 }
             }
             .onChange(of: newPinURL, initial: true) { oldValue, newValue in
-                guard let newValue = newValue else { return }
+                guard let newValue else { return }
 
                 // Only reset newPinName if the textbox hasn't been modified
                 if newPinName.isEmpty ||
                     newPinName == oldValue?.deletingPathExtension().lastPathComponent {
-
                     newPinName = newValue.deletingPathExtension().lastPathComponent
                 }
 
@@ -100,8 +97,6 @@ struct PinCreationView: View {
                 submit()
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
         .fixedSize(horizontal: false, vertical: true)
         .frame(minWidth: ViewWidth.small)
     }
@@ -119,7 +114,7 @@ struct PinCreationView: View {
         bottle.settings.pins.append(PinnedProgram(name: newPinName, url: newPinURL))
 
         // Trigger a reload
-        bottle.updateInstalledPrograms()
+        Task { await bottle.updateInstalledPrograms() }
         dismiss()
     }
 }

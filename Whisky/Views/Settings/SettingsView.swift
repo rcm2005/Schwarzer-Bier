@@ -22,64 +22,63 @@ import WhiskyKit
 struct SettingsView: View {
     @AppStorage("SUEnableAutomaticChecks") var whiskyUpdate = true
     @AppStorage("killOnTerminate") var killOnTerminate = true
+    @AppStorage("showMenuBarExtra") var showMenuBarExtra = false
     @AppStorage("checkWhiskyWineUpdates") var checkWhiskyWineUpdates = true
     @AppStorage("defaultBottleLocation") var defaultBottleLocation = BottleData.defaultBottleDir
+    @AppStorage("preferredTerminal") var preferredTerminal = "terminal"
+    @AppStorage(Telemetry.consentDefaultsKey) private var telemetryConsentRaw: String = Telemetry.ConsentState
+        .undecided.rawValue
+
+    /// Mirrors the setup-flow opt-in; writing records the explicit choice.
+    private var telemetryOptIn: Binding<Bool> {
+        Binding(
+            get: { telemetryConsentRaw == Telemetry.ConsentState.granted.rawValue },
+            set: { Telemetry.setConsent(granted: $0) }
+        )
+    }
 
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-            Form {
-                Section {
-                    Toggle("settings.toggle.kill.on.terminate", isOn: $killOnTerminate)
-                        .font(.schwarzerMono(13))
-                        .tint(SchwarzerTheme.accent)
-                    ActionView(
-                        text: "settings.path",
-                        subtitle: defaultBottleLocation.prettyPath(),
-                        actionName: "create.browse"
-                    ) {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = false
-                        panel.canChooseDirectories = true
-                        panel.allowsMultipleSelection = false
-                        panel.canCreateDirectories = true
-                        panel.directoryURL = BottleData.containerDir
-                        panel.begin { result in
-                            if result == .OK, let url = panel.urls.first {
-                                defaultBottleLocation = url
-                            }
+        Form {
+            Section("settings.general") {
+                Toggle("settings.toggle.kill.on.terminate", isOn: $killOnTerminate)
+                Toggle("settings.toggle.menubar", isOn: $showMenuBarExtra)
+                    .help("settings.toggle.menubar.help")
+                Picker("settings.terminal", selection: $preferredTerminal) {
+                    // installedTerminals should always include Terminal.app on macOS,
+                    // but fall back to showing just Terminal if somehow empty
+                    let terminals = TerminalApp.installedTerminals
+                    ForEach(terminals.isEmpty ? [.terminal] : terminals) { terminal in
+                        Text(terminal.displayName).tag(terminal.rawValue)
+                    }
+                }
+                ActionView(
+                    text: "settings.path",
+                    subtitle: defaultBottleLocation.prettyPath(),
+                    actionName: "create.browse"
+                ) {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.allowsMultipleSelection = false
+                    panel.canCreateDirectories = true
+                    panel.directoryURL = BottleData.containerDir
+                    panel.begin { result in
+                        if result == .OK, let url = panel.urls.first {
+                            defaultBottleLocation = url
                         }
                     }
-                } header: {
-                    Text("settings.general")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
                 }
-                .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-
-                Section {
-                    Toggle("settings.toggle.whisky.updates", isOn: $whiskyUpdate)
-                        .font(.schwarzerMono(13))
-                        .tint(SchwarzerTheme.accent)
-                    Toggle("settings.toggle.whiskywine.updates", isOn: $checkWhiskyWineUpdates)
-                        .font(.schwarzerMono(13))
-                        .tint(SchwarzerTheme.accent)
-                } header: {
-                    Text("settings.updates")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
-                }
-                .listRowBackground(SchwarzerTheme.surfaceTranslucent)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            Section("settings.updates") {
+                Toggle("settings.toggle.whisky.updates", isOn: $whiskyUpdate)
+                Toggle("settings.toggle.whiskywine.updates", isOn: $checkWhiskyWineUpdates)
+            }
+            Section("settings.privacy") {
+                Toggle("settings.toggle.telemetry", isOn: telemetryOptIn)
+                    .help("setup.telemetry.consent.help")
+            }
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
+        .formStyle(.grouped)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: ViewWidth.medium)
     }

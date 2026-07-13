@@ -28,98 +28,86 @@ struct ProgramsView: View {
     @State private var sortedPrograms: [Program] = []
     @State private var resortPrograms = false
     @State private var searchText = ""
+    @State private var toast: ToastData?
 
     @AppStorage("areProgramsExpanded") private var areProgramsExpanded = true
     @AppStorage("isBlocklistExpanded") private var isBlocklistExpanded = false
 
     private var searchResults: [Program] {
         guard !searchText.isEmpty else { return sortedPrograms }
-        return sortedPrograms.filter({ $0.name.localizedCaseInsensitiveContains(searchText) })
+        return sortedPrograms.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 
     private var searchedBlocklists: [URL] {
         guard !searchText.isEmpty else { return blocklist }
-        return blocklist.filter({ $0.absoluteString.localizedCaseInsensitiveContains(searchText) })
+        return blocklist.filter { $0.absoluteString.localizedCaseInsensitiveContains(searchText) }
     }
 
     private var selectedSearchedPrograms: [Program] {
-        searchResults.filter({ selectedPrograms.contains($0) })
+        searchResults.filter { selectedPrograms.contains($0) }
     }
 
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
+        Form {
+            Section("program.title", isExpanded: $areProgramsExpanded) {
+                List(searchResults, id: \.self, selection: $selectedPrograms) { program in
+                    ProgramItemView(
+                        bottle: bottle, program: program, path: $path, toast: $toast
+                    )
+                    .contextMenu {
+                        let selectedPrograms = selectedSearchedPrograms
+                        if selectedPrograms.contains(program), selectedPrograms.count > 1 {
+                            Button("program.add.selected.blocklist", systemImage: "hand.raised") {
+                                let existing = Set(bottle.settings.blocklist)
+                                let additions = selectedPrograms.map(\.url).filter { !existing.contains($0) }
+                                bottle.settings.blocklist.append(contentsOf: additions)
+                                blocklist = bottle.settings.blocklist
+                            }
+                            .labelStyle(.titleAndIcon)
+                        } else {
+                            ProgramMenuView(program: program, path: $path)
 
-            Form {
-                Section(isExpanded: $areProgramsExpanded) {
-                    List(searchResults, id: \.self, selection: $selectedPrograms) { program in
-                        ProgramItemView(
-                            bottle: bottle, program: program, path: $path
-                        )
-                        .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-                        .contextMenu {
-                            let selectedPrograms = selectedSearchedPrograms
-                            if selectedPrograms.contains(program) && selectedPrograms.count > 1 {
-                                Button("program.add.selected.blocklist", systemImage: "hand.raised") {
-                                    bottle.settings.blocklist.append(contentsOf: selectedPrograms.map { $0.url })
-                                    blocklist = bottle.settings.blocklist
-                                }
-                                .labelStyle(.titleAndIcon)
-                            } else {
-                                ProgramMenuView(program: program, path: $path)
-
-                                Section {
-                                    Button("program.add.blocklist", systemImage: "hand.raised") {
+                            Section {
+                                Button("program.add.blocklist", systemImage: "hand.raised") {
+                                    if !bottle.settings.blocklist.contains(program.url) {
                                         bottle.settings.blocklist.append(program.url)
-                                        blocklist = bottle.settings.blocklist
                                     }
-                                    .labelStyle(.titleAndIcon)
-                                }
-                            }
-                        }
-                    }
-                } header: {
-                    Text("program.title")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
-                }
-
-                Section(isExpanded: $isBlocklistExpanded) {
-                    List(searchedBlocklists, id: \.self, selection: $selectedBlockitems) { blockedUrl in
-                        BlocklistItemView(
-                            blockedUrl: blockedUrl, bottle: bottle
-                        )
-                        .listRowBackground(SchwarzerTheme.surfaceTranslucent)
-                        .contextMenu {
-                            if selectedBlockitems.contains(blockedUrl) {
-                                Button("program.remove.selected.blocklist", systemImage: "hand.raised") {
-                                    bottle.settings.blocklist.removeAll(where: { selectedBlockitems.contains($0) })
                                     blocklist = bottle.settings.blocklist
                                 }
                                 .labelStyle(.titleAndIcon)
-                                .symbolVariant(.slash)
-                            } else {
-                                Button("program.remove.blocklist", systemImage: "hand.raised") {
-                                    bottle.settings.blocklist.removeAll(where: { $0 == blockedUrl })
-                                    blocklist = bottle.settings.blocklist
-                                }
-                                .labelStyle(.titleAndIcon)
-                                .symbolVariant(.slash)
                             }
                         }
                     }
-                } header: {
-                    Text("program.blocklist")
-                        .font(.schwarzerLabel())
-                        .foregroundColor(SchwarzerTheme.accent)
-                        .tracking(2)
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            .animation(.whiskyDefault, value: sortedPrograms)
+
+            Section("program.blocklist", isExpanded: $isBlocklistExpanded) {
+                List(searchedBlocklists, id: \.self, selection: $selectedBlockitems) { blockedUrl in
+                    BlocklistItemView(
+                        blockedUrl: blockedUrl, bottle: bottle
+                    )
+                    .contextMenu {
+                        if selectedBlockitems.contains(blockedUrl) {
+                            Button("program.remove.selected.blocklist", systemImage: "hand.raised") {
+                                bottle.settings.blocklist.removeAll(where: { selectedBlockitems.contains($0) })
+                                blocklist = bottle.settings.blocklist
+                            }
+                            .labelStyle(.titleAndIcon)
+                            .symbolVariant(.slash)
+                        } else {
+                            Button("program.remove.blocklist", systemImage: "hand.raised") {
+                                bottle.settings.blocklist.removeAll(where: { $0 == blockedUrl })
+                                blocklist = bottle.settings.blocklist
+                            }
+                            .labelStyle(.titleAndIcon)
+                            .symbolVariant(.slash)
+                        }
+                    }
+                }
+            }
         }
+        .formStyle(.grouped)
         .animation(.whiskyDefault, value: sortedPrograms)
         .animation(.whiskyDefault, value: bottle.settings.blocklist)
         .animation(.whiskyDefault, value: searchText)
@@ -127,11 +115,36 @@ struct ProgramsView: View {
         .animation(.whiskyDefault, value: isBlocklistExpanded)
         .navigationTitle("tab.programs")
         .searchable(text: $searchText)
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                if bottle.programsLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Button {
+                        Task {
+                            await bottle.updateInstalledPrograms()
+                            loadData()
+                        }
+                    } label: {
+                        Label(
+                            String(localized: "program.clickonce.rescan"),
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .help("program.clickonce.rescan")
+                }
+            }
+        }
+        .toast($toast)
         .onAppear {
             loadData()
         }
         .onChange(of: resortPrograms) {
             loadPrograms()
+        }
+        .onChange(of: bottle.programs) {
+            loadData()
         }
         .onChange(of: bottle.settings) {
             loadData()
@@ -140,15 +153,15 @@ struct ProgramsView: View {
 
     private func loadData() {
         loadPrograms()
-        blocklist = bottle.settings.blocklist.filter({
-            return FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
-        })
+        blocklist = bottle.settings.blocklist.filter {
+            FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
+        }
     }
 
     private func loadPrograms() {
-        let programs = bottle.programs.filter({
-            return FileManager.default.fileExists(atPath: $0.url.path(percentEncoded: false))
-        })
+        let programs = bottle.programs.filter {
+            FileManager.default.fileExists(atPath: $0.url.path(percentEncoded: false))
+        }
         sortedPrograms = [
             programs.pinned.sorted { $0.name < $1.name },
             programs.unpinned.sorted { $0.name < $1.name }
@@ -160,8 +173,10 @@ struct ProgramItemView: View {
     @ObservedObject var bottle: Bottle
     @ObservedObject var program: Program
     @Binding var path: NavigationPath
+    @Binding var toast: ToastData?
     @State private var showButtons = false
     @State private var pinHovered = false
+    @State private var isLaunching = false
 
     var body: some View {
         HStack {
@@ -176,26 +191,37 @@ struct ProgramItemView: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
-            .foregroundColor(program.pinned ? SchwarzerTheme.accent : .secondary)
+            .foregroundColor(program.pinned ? .accentColor : .secondary)
             .opacity(program.pinned ? 1 : showButtons ? 1 : 0)
-
             Text(program.name)
-                .font(.schwarzerMono(12))
-                .foregroundColor(SchwarzerTheme.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-
             if showButtons {
                 if let peFile = program.peFile,
                    let archString = peFile.architecture.toString() {
                     Text(archString)
-                        .font(.schwarzerLabel(9))
-                        .foregroundStyle(SchwarzerTheme.textSecondary)
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
                         .overlay(
                             RoundedRectangle(cornerRadius: 4)
-                                .stroke(SchwarzerTheme.border, lineWidth: 0.5)
+                                .stroke(.secondary)
                         )
+                } else if program.isClickOnce {
+                    Text("ClickOnce")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .padding(.horizontal, 5)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(.secondary)
+                        )
+                        .accessibilityLabel(String(localized: "program.clickonce.badge"))
+                }
+
+                if program.settings.overrides?.graphicsBackend != nil {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.caption2)
+                        .foregroundStyle(.blue)
+                        .help("program.graphics.overridden")
                 }
 
                 Button("program.config", systemImage: "gearshape") {
@@ -203,21 +229,50 @@ struct ProgramItemView: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
-                .foregroundStyle(SchwarzerTheme.textSecondary)
+                .foregroundStyle(.secondary)
                 .help("program.config")
-
                 Button("button.run", systemImage: "play") {
-                    program.run()
+                    launchProgram()
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
-                .foregroundStyle(SchwarzerTheme.textSecondary)
+                .foregroundStyle(isLaunching ? Color.accentColor : .secondary)
+                .disabled(isLaunching)
                 .help("button.run")
             }
         }
         .padding(4)
         .onHover { hover in
             showButtons = hover
+        }
+    }
+
+    private func launchProgram() {
+        isLaunching = true
+        Telemetry.capture(.firstProgramLaunchAttempted)
+        // Capture modifier flags synchronously before entering async context
+        let useTerminal = NSEvent.modifierFlags.contains(.shift)
+
+        // Check clipboard before launch (blocking alert for needsUserDecision is handled internally)
+        let clipResult = program.performClipboardCheck()
+        if case let .autoCleared(contentType, sizeBytes) = clipResult {
+            let sizeKB = String(format: "%.1f", Double(sizeBytes) / 1_024.0)
+            withAnimation {
+                toast = ToastData(
+                    message: String(localized: "clipboard.cleared.toast")
+                        .replacingOccurrences(of: "{contentType}", with: contentType)
+                        .replacingOccurrences(of: "{sizeKB}", with: sizeKB),
+                    style: .info
+                )
+            }
+        }
+
+        Task {
+            let result = await program.launchWithUserMode(useTerminal: useTerminal)
+            withAnimation {
+                toast = result.toastData
+            }
+            isLaunching = false
         }
     }
 }
@@ -230,8 +285,6 @@ struct BlocklistItemView: View {
     var body: some View {
         HStack {
             Text(blockedUrl.prettyPath(bottle))
-                .font(.schwarzerMono(12))
-                .foregroundColor(SchwarzerTheme.textPrimary)
             Spacer()
             if showButtons {
                 Button("program.remove.blocklist", systemImage: "xmark") {

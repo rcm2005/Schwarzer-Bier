@@ -16,106 +16,221 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
+import AppKit
 import SwiftUI
 import WhiskyKit
 
 struct WhiskyWineInstallView: View {
     @State var installing: Bool = true
-    @State private var installFailed: Bool = false
+    @State private var installError: String?
+    @State private var hasStartedInstallation: Bool = false
     @Binding var tarLocation: URL
     @Binding var path: [SetupStage]
     @Binding var showSetup: Bool
+    /// Shared diagnostics recorder for the setup flow, capturing events across download and install stages.
+    @Binding var diagnostics: WhiskyWineSetupDiagnostics
+    /// Delay to show the success checkmark before dismissing setup.
+    private static let installSuccessDelay: Duration = .seconds(2)
 
     var body: some View {
-        ZStack {
-            SchwarzerTheme.background.ignoresSafeArea()
-            SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
+        VStack {
             VStack {
-                VStack {
-                    Text("setup.whiskywine.install")
-                        .font(.schwarzerTitle())
-                        .schwarzerGradientText()
-                    Text("setup.whiskywine.install.subtitle")
-                        .font(.schwarzerBody())
-                        .foregroundColor(SchwarzerTheme.textSecondary)
-                    Spacer()
-                    if installing {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(SchwarzerTheme.accent)
-                            .frame(width: 80)
-                    } else if installFailed {
-                        VStack(spacing: 12) {
-                            Image(systemName: "xmark.circle")
-                                .resizable()
-                                .frame(width: 60, height: 60)
-                                .foregroundStyle(SchwarzerTheme.danger)
-                            Text("Failed to install WhiskyWine — the download may be incomplete or unavailable.")
-                                .font(.schwarzerMono(11))
-                                .foregroundColor(SchwarzerTheme.textSecondary)
-                                .multilineTextAlignment(.center)
-                            HStack {
-                                Button("setup.quit") {
-                                    exit(0)
-                                }
-                                .keyboardShortcut(.cancelAction)
-                                Button("setup.retry") {
-                                    retry()
-                                }
-                                .keyboardShortcut(.defaultAction)
-                            }
-                        }
-                        .padding(.horizontal)
-                    } else {
-                        Image(systemName: "checkmark.circle")
-                            .resizable()
-                            .frame(width: 80, height: 80)
-                            .foregroundStyle(SchwarzerTheme.success)
-                    }
-                    Spacer()
+                Text("setup.whiskywine.install")
+                    .font(.title)
+                    .fontWeight(.bold)
+                Text("setup.whiskywine.install.subtitle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let error = installError {
+                    errorView(error: error)
+                } else if installing {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .frame(width: 80)
+                } else {
+                    Image(systemName: "checkmark.circle")
+                        .resizable()
+                        .frame(width: 80, height: 80)
+                        .foregroundStyle(.green)
                 }
                 Spacer()
             }
+            Spacer()
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
         .frame(width: 400, height: 200)
         .onAppear {
-            runInstall()
-        }
-    }
-
-    func runInstall() {
-        installing = true
-        installFailed = false
-        let tarURL = tarLocation
-        Task.detached {
-            let success = WhiskyWineInstaller.install(from: tarURL)
-            await MainActor.run {
-                installing = false
-                if success {
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        proceed()
-                    }
-                } else {
-                    installFailed = true
-                }
-            }
-        }
-    }
-
-    func retry() {
-        // Go back to the download stage: the most likely cause of a failed
-        // install is a truncated or invalid tarball, not a transient extract error.
-        if !path.isEmpty {
-            path.removeLast()
+            // Guard against multiple onAppear calls from NavigationStack
+            guard !hasStartedInstallation else { return }
+            hasStartedInstallation = true
+            startInstallation(
+                startLogMessage: "Entered install stage",
+                finishLogMessage: "Install finished (installer returned)"
+            )
         }
     }
 
     @MainActor
-    func proceed() {
+    private func proceed() {
         showSetup = false
+    }
+
+    private func errorView(error: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "xmark.circle")
+                .resizable()
+                .foregroundStyle(.red)
+                .frame(width: 80, height: 80)
+                .padding(.bottom, 8)
+            Text(error)
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal)
+
+            diagnosticsButtons(error: error)
+            retryButtons()
+        }
+        .padding()
+    }
+
+    private func diagnosticsButtons(error: String) -> some View {
+        HStack(spacing: 12) {
+            Button("setup.whiskywine.copyDiagnostics") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(
+                    diagnostics.reportString(stage: "install", error: error),
+                    forType: .string
+                )
+            }
+            .buttonStyle(.bordered)
+
+            Button("open.logs") {
+                WhiskyApp.openLogsFolder()
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private func retryButtons() -> some View {
+        HStack(spacing: 12) {
+            Button("setup.retry") {
+                guard !installing else { return }
+                installError = nil
+                installing = true
+                startInstallation(
+                    startLogMessage: "Install started (retry)",
+                    finishLogMessage: "Install finished (retry)"
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(installing)
+
+            Button("setup.quit") {
+                showSetup = false
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private func startInstallation(startLogMessage: String, finishLogMessage: String) {
+        Task {
+            let attemptStartedAt = Date()
+            let attemptNumber = diagnostics.installAttempts.count + 1
+            diagnostics.installFinishedAt = nil
+            diagnostics.installStartedAt = attemptStartedAt
+            diagnostics.record("Install attempt \(attemptNumber) started")
+            diagnostics.record(startLogMessage)
+
+            let capturedTarURL = tarLocation
+            diagnostics.record("Invoking WhiskyWineInstaller.install(from:) in detached task")
+            let outcome = await Self.performInstall(tarball: capturedTarURL)
+            let isInstalled = outcome.installed
+            if case let .failure(_, message?) = outcome {
+                diagnostics.record("Install failed: \(message)")
+            }
+            let installStatus = isInstalled ? "installed" : "not installed"
+            diagnostics.record(
+                "Detached WhiskyWineInstaller.install(from:) task completed: \(installStatus)"
+            )
+            let attemptFinishedAt = Date()
+            diagnostics.installFinishedAt = attemptFinishedAt
+            diagnostics.recordInstallAttempt(
+                startedAt: attemptStartedAt,
+                finishedAt: attemptFinishedAt,
+                succeeded: isInstalled
+            )
+            let attemptResult = isInstalled ? "success" : "failed"
+            diagnostics.record("Install attempt \(attemptNumber) finished (\(attemptResult))")
+            diagnostics.record(finishLogMessage)
+            installing = false
+            applyInstallOutcome(outcome)
+            guard isInstalled else { return }
+            // Only cleanup tarball after verified successful installation
+            // This preserves it for retry attempts if installation fails
+            WhiskyWineInstaller.cleanupTarball(at: capturedTarURL)
+            try? await Task.sleep(for: Self.installSuccessDelay)
+            proceed()
+        }
+    }
+
+    /// Reports the funnel event and sets the user-facing error state.
+    @MainActor
+    private func applyInstallOutcome(_ outcome: InstallOutcome) {
+        switch outcome {
+        case .success:
+            Telemetry.capture(.runtimeInstallSucceeded)
+            installError = nil
+        case let .failure(reason, message):
+            Telemetry.capture(.runtimeInstallFailed(reason: reason))
+            if let message {
+                installError = String(
+                    format: String(localized: "setup.whiskywine.error.installFailed.detail"),
+                    Self.shortened(message)
+                )
+            } else {
+                installError = String(localized: "setup.whiskywine.error.installFailed")
+            }
+        }
+    }
+
+    /// Outcome of an install attempt. The failure case carries the coarse
+    /// telemetry reason (decided where the error is known) and an optional
+    /// user-facing message; illegal combinations are unrepresentable.
+    private enum InstallOutcome {
+        case success
+        case failure(reason: Telemetry.InstallFailureReason, message: String?)
+
+        var installed: Bool {
+            if case .success = self { return true }
+            return false
+        }
+    }
+
+    /// Runs the install and post-install verification off the main actor,
+    /// keeping the plist read off the main thread.
+    private static func performInstall(tarball: URL) async -> InstallOutcome {
+        await Task.detached {
+            do {
+                try WhiskyWineInstaller.install(from: tarball)
+                guard WhiskyWineInstaller.isWhiskyWineInstalled() else {
+                    // Extraction reported success but the runtime isn't usable.
+                    return .failure(reason: .runtimeIncomplete, message: nil)
+                }
+                return .success
+            } catch {
+                let reason: Telemetry.InstallFailureReason =
+                    (error as? WhiskyWineInstallError) == .tarballNotFound ? .tarballMissing : .extractFailed
+                return .failure(reason: reason, message: error.localizedDescription)
+            }
+        }.value
+    }
+
+    /// Trims a possibly long, multi-line underlying error (e.g. raw `tar` output)
+    /// down to a single short line for the install error message. The full text
+    /// is preserved in the diagnostics report.
+    private static func shortened(_ message: String, limit: Int = 200) -> String {
+        let firstLine = message.split(whereSeparator: \.isNewline).first.map(String.init) ?? message
+        let trimmed = firstLine.trimmingCharacters(in: .whitespaces)
+        return trimmed.count <= limit ? trimmed : String(trimmed.prefix(limit)) + "…"
     }
 }

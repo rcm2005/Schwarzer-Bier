@@ -25,51 +25,45 @@ struct BottleCreationView: View {
     @State private var newBottleName: String = ""
     @State private var newBottleVersion: WinVersion = .win10
     @State private var newBottleURL: URL = UserDefaults.standard.url(forKey: "defaultBottleLocation")
-                                           ?? BottleData.defaultBottleDir
+        ?? BottleData.defaultBottleDir
     @State private var nameValid: Bool = false
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                SchwarzerTheme.background.ignoresSafeArea()
-                SchwarzerTheme.backgroundGradient.ignoresSafeArea()
-
-                Form {
-                    TextField("create.name", text: $newBottleName)
-                        .onChange(of: newBottleName) { _, name in
-                            nameValid = !name.isEmpty
-                        }
-
-                    Picker("create.win", selection: $newBottleVersion) {
-                        ForEach(WinVersion.allCases.reversed(), id: \.self) {
-                            Text($0.pretty())
-                        }
+            Form {
+                TextField("create.name", text: $newBottleName)
+                    .onChange(of: newBottleName) { _, name in
+                        nameValid = !name.isEmpty
                     }
-                    .tint(SchwarzerTheme.accent)
+                    .accessibilityIdentifier("create.nameField")
 
-                    ActionView(
-                        text: "create.path",
-                        subtitle: newBottleURL.prettyPath(),
-                        actionName: "create.browse"
-                    ) {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = false
-                        panel.canChooseDirectories = true
-                        panel.allowsMultipleSelection = false
-                        panel.canCreateDirectories = true
-                        panel.directoryURL = BottleData.containerDir
-                        panel.begin { result in
-                            if result == .OK, let url = panel.urls.first {
-                                newBottleURL = url
-                            }
+                Picker("create.win", selection: $newBottleVersion) {
+                    ForEach(WinVersion.allCases.reversed(), id: \.self) {
+                        Text($0.pretty())
+                    }
+                }
+
+                ActionView(
+                    text: "create.path",
+                    subtitle: newBottleURL.prettyPath(),
+                    actionName: "create.browse"
+                ) {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.allowsMultipleSelection = false
+                    panel.canCreateDirectories = true
+                    panel.directoryURL = BottleData.containerDir
+                    panel.begin { result in
+                        if result == .OK, let url = panel.urls.first {
+                            newBottleURL = url
                         }
                     }
                 }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
             }
+            .formStyle(.grouped)
             .navigationTitle("create.title")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -77,6 +71,7 @@ struct BottleCreationView: View {
                         dismiss()
                     }
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("create.cancelButton")
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("create.create") {
@@ -84,22 +79,23 @@ struct BottleCreationView: View {
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!nameValid)
+                    .accessibilityIdentifier("create.createButton")
                 }
             }
             .onSubmit {
                 submit()
             }
         }
-        .preferredColorScheme(.dark)
-        .tint(SchwarzerTheme.accent)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: ViewWidth.small)
     }
 
     func submit() {
-        newlyCreatedBottleURL = BottleVM.shared.createNewBottle(bottleName: newBottleName,
-                                                                winVersion: newBottleVersion,
-                                                                bottleURL: newBottleURL)
+        newlyCreatedBottleURL = BottleVM.shared.createNewBottle(
+            bottleName: newBottleName,
+            winVersion: newBottleVersion,
+            bottleURL: newBottleURL
+        )
         dismiss()
     }
 }

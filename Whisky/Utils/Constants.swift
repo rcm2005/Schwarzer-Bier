@@ -25,8 +25,9 @@ enum ViewWidth {
     static let large: Double = 600
 }
 
-struct SchwarzerTheme {
+enum SchwarzerTheme {
     // MARK: - Colors
+
     static let background = Color(hex: "#050508")
     static let surface = Color(hex: "#0f0f14")
     static let surfaceTranslucent = Color(hex: "#0f0f14").opacity(0.6)
@@ -43,6 +44,7 @@ struct SchwarzerTheme {
     static let warning = Color(hex: "#ffa502")
 
     // MARK: - Gradient
+
     static let titleGradient = LinearGradient(
         colors: [.white, Color(hex: "#a1a1aa")],
         startPoint: .top,
@@ -57,6 +59,7 @@ struct SchwarzerTheme {
     )
 
     // MARK: - Fonts
+
     static let headerFont: Font = .system(size: 28, weight: .bold, design: .monospaced)
     static let titleFont: Font = .system(size: 20, weight: .semibold, design: .monospaced)
     static let bodyFont: Font = .system(size: 14, weight: .light, design: .default)
@@ -65,12 +68,14 @@ struct SchwarzerTheme {
     static let labelFont: Font = .system(size: 10, weight: .medium, design: .monospaced)
 
     // MARK: - Dimensions
+
     static let cornerRadius: CGFloat = 8
     static let smallCornerRadius: CGFloat = 6
     static let cardPadding: CGFloat = 16
     static let sidebarWidth: CGFloat = 260
 
     // MARK: - Animation
+
     static let hoverAnimation: Animation = .easeInOut(duration: 0.3)
     static let springAnimation: Animation = .spring(response: 0.4, dampingFraction: 0.8)
 }

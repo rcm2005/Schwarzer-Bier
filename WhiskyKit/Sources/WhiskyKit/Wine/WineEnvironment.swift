@@ -83,6 +83,23 @@ extension Wine {
         let managedOverrides = bottle.settings.populateBottleManagedLayer(builder: &builder)
         dllResolver.managed.append(contentsOf: managedOverrides)
 
+        // Force builtin overrides for D3DMetal backend only if native DLLs are left in the prefix.
+        // This avoids polluting WINEDLLOVERRIDES for clean bottles (preserving test expectations).
+        let resolvedBackend = if bottle.settings.graphicsBackend == .recommended {
+            GraphicsBackendResolver.resolve()
+        } else {
+            bottle.settings.graphicsBackend
+        }
+        if resolvedBackend == .d3dMetal {
+            let d3d11Path = bottle.url.appending(path: "drive_c/windows/system32/d3d11.dll")
+            if FileManager.default.fileExists(atPath: d3d11Path.path(percentEncoded: false)),
+               (try? isNativePE(d3d11Path)) == true {
+                for entry in Self.translationDLLResetEntries {
+                    dllResolver.managed.append((entry: entry, source: .d3dMetal))
+                }
+            }
+        }
+
         // Layer 4: Launcher managed -- launcher compatibility overrides
         let launcherOverrides = bottle.settings.populateLauncherManagedLayer(builder: &builder)
         dllResolver.managed.append(contentsOf: launcherOverrides)

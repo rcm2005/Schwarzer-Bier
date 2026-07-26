@@ -499,4 +499,34 @@ final class EnvironmentVariablesTests: XCTestCase {
         // programUser wins over bottleManaged
         XCTAssertEqual(resolved["DXVK_ASYNC"], "0")
     }
+
+    @MainActor
+    func testConstructWineEnvironmentForcesBuiltinOverridesWhenNativeDLLsPresent() throws {
+        // Create temp folder and structure
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let system32 = tempDir.appending(path: "drive_c/windows/system32")
+        try FileManager.default.createDirectory(at: system32, withIntermediateDirectories: true)
+
+        let d3d11Path = system32.appending(path: "d3d11.dll")
+        // Write a mock native PE file (needs to be at least 80 bytes long
+        // so seeking to 0x40 and reading 16 bytes succeeds)
+        var dummyData = Data(repeating: 0x00, count: 100)
+        // Ensure it doesn't contain "Wine builtin DLL" at offset 0x40
+        try dummyData.write(to: d3d11Path)
+
+        // Clean up temp directory on exit
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let bottle = Bottle(bottleUrl: tempDir)
+        bottle.settings.graphicsBackend = .d3dMetal
+
+        let env = Wine.constructWineEnvironment(for: bottle)
+
+        // Should contain WINEDLLOVERRIDES with builtin overrides for translation DLLs
+        let overrides = env["WINEDLLOVERRIDES"]
+        XCTAssertNotNil(overrides)
+        XCTAssertTrue(overrides?.contains("d3d11=b") == true)
+        XCTAssertTrue(overrides?.contains("dxgi=b") == true)
+        XCTAssertTrue(overrides?.contains("winemetal=b") == true)
+    }
 }

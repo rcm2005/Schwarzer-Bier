@@ -171,6 +171,38 @@ public class WhiskyWineInstaller {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 
         try Tar.untar(tarBall: tarball, toURL: destination)
+
+        // As of runtime v3.1.1, Libraries.tar.gz does not include the `winetricks`
+        // script, even though Winetricks/DependencyManager both shell out to
+        // `Libraries/winetricks` (exit code 127 when it's missing). Fetch the
+        // upstream script directly as a fallback so dependency installs work
+        // out of the box. Best-effort: a failure here shouldn't fail the whole
+        // runtime install, since winetricks is only needed for the optional
+        // dependency-installer features, not for running Wine itself.
+        ensureWinetricksScript(in: destination.appending(path: "Libraries"))
+    }
+
+    /// Downloads the upstream `winetricks` script into `libraryFolder` if it's
+    /// not already present. See the call site in ``install(tarball:into:)`` for why.
+    private static func ensureWinetricksScript(in libraryFolder: URL) {
+        let scriptURL = libraryFolder.appending(path: "winetricks")
+        guard !FileManager.default.fileExists(atPath: scriptURL.path(percentEncoded: false)) else { return }
+
+        guard let remoteURL = URL(
+            string: "https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
+        ) else { return }
+
+        do {
+            let data = try Data(contentsOf: remoteURL)
+            try data.write(to: scriptURL)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755],
+                ofItemAtPath: scriptURL.path(percentEncoded: false)
+            )
+            logger.info("Fetched winetricks script (missing from runtime tarball)")
+        } catch {
+            logger.warning("Could not fetch fallback winetricks script: \(error.localizedDescription)")
+        }
     }
 
     /// Computes the SHA-256 of a file by streaming it in chunks.
